@@ -1,0 +1,25 @@
+[package]
+name = "agentlint-cli"
+description = "Pluggable multi-language linter oriented around agentic programming, invariants, and context physics"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[[bin]]
+name = "agentlint"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+agentlint-core = { path = "../agentlint-core", version = "0.1.0" }
+agentlint-lang-rust = { path = "../agentlint-lang-rust", version = "0.1.0" }
+agentlint-lang-js = { path = "../agentlint-lang-js", version = "0.1.0" }
+agentlint-lang-sql = { path = "../agentlint-lang-sql", version = "0.1.0" }
+clap.workspace = true
+serde_json.workspace = true

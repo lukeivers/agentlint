@@ -1,0 +1,51 @@
+# Example: Strict agent-native Rust workspace (`std`-only, fail-closed invariants)
+# Copy to `agentlint.toml` at your repository root and enforce in CI / post-edit hooks:
+#   agentlint check . --format agent-md --fail-on error
+
+[workspace]
+exclude = ["target/**", ".git/**"]
+
+[thresholds]
+warn_prod_tokens = 8000
+max_prod_tokens = 10500
+max_prod_lines = 800
+max_context_cone_files = 16
+max_context_cone_tokens = 60000
+max_fan_in = 16
+min_clone_ast_nodes = 40
+
+[rules]
+"rust/wildcard-match-workspace-enum" = "warning"
+"rust/codec-field-elision" = "error"
+"rust/swallowed-critical-result" = "error"
+"rust/nan-mul-zero-sanitizer" = "error"
+"core/dead-safety-helper" = "error"
+
+[invariants]
+forbid_home_paths = true
+forbid_external_deps = true
+
+[[invariants.required_header]]
+glob = "crates/**/*.rs"
+line = 1
+contains = "#![forbid(unsafe_code)]"
+reason = "Every Rust source file must forbid unsafe_code on line 1."
+
+[[invariants.boundary]]
+name = "core-no-legacy"
+from = ["crates/core-*/**"]
+forbid_packages = ["legacy-runtime"]
+reason = "Core crates must never import legacy modules."
+
+[[invariants.authority]]
+name = "sealed-commit-authority"
+symbol = "VerifiedCommit"
+allow_in = ["crates/store/src/bridge.rs", "crates/store/src/store.rs"]
+reason = "Only the verified bridge/store may mint or consume VerifiedCommit."
+
+[[invariants.mandatory_pair]]
+name = "rehydrate-after-load"
+trigger = "from_bytes"
+require_in_file = ["rehydrate_key_cache"]
+scope = ["crates/eval/**", "crates/runtime/**"]
+reason = "Every restored model must rehydrate its key cache before inference."

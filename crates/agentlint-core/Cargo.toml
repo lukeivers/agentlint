@@ -1,0 +1,22 @@
+[package]
+name = "agentlint-core"
+description = "Language-agnostic IR, workspace context graph, and declarative invariant engine for agentlint"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+globset.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

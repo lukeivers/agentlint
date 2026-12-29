@@ -1,0 +1,23 @@
+[package]
+name = "agentlint-lang-js"
+description = "Pluggable JavaScript & TypeScript (ESM/CJS/JSX/TSX) language module for agentlint"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+agentlint-core = { path = "../agentlint-core", version = "0.1.0" }
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+oxc_syntax.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,281 @@
+# `agentlint`
+
+**A fast, pluggable, multi-language linter built for agentic programming, invariant modeling, and context physics — not human formatting aesthetics.**
+
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
+---
+
+## Why `agentlint` exists
+
+Traditional linters (`clippy::pedantic`, Prettier/ESLint style rules, 79-column line wraps, micro-function caps) were designed for human eyes and manual keyboard ergonomics. On an agent-maintained codebase — or when migrating a human-engineered codebase to AI coding agents — those rules are often **actively counterproductive**:
+
+- **Formatting & style churn wastes agent turns** and introduces risky refactors of working hot paths.
+- **"Human-clean" indirection hurts agents:** wildcard barrel re-exports (`pub use foo::*`, `export *`), 1:1 single-implementation traits/interfaces, and hyper-fragmented micro-files shatter **locality of behavior** and blow out context windows.
+- **Traditional linters miss the invariant failures agents actually introduce:**
+  - Fail-open `_ =>` / `other =>` wildcards on internal AST/state/verdict enums silently ignoring newly added variants.
+  - Struct pattern `..` eliding newly added fields inside checkpoint serializers or canonical hashers.
+  - `let _ = ...`, `.ok();`, empty `if let Err(_)`, empty JS `catch {}`, or `.catch(() => {})` swallowing persistence, lock, or ledger errors.
+  - `if !g.is_finite() { *g *= 0.0; }` float sanitizers (`NaN * 0.0` remains `NaN`).
+  - `debug_assert!`-only invariants inside `Result`-returning functions vanishing in `--release` builds.
+  - Uncapped deserialization allocations (`with_capacity(n)`, `reserve(n)`, `vec![0; n]`) and TOCTOU stat-then-read (`metadata()` + `fs::read`).
+  - Symlink-following `fs::read_dir` + `path.is_dir()` loops and TOCTOU `path.exists()` + `fs::write` dangling-symlink bugs.
+  - Unwired non-public production helpers that pass unit tests or hide behind `#[allow(dead_code)]`.
+  - Dynamic SQL string interpolation, missing Postgres Row Level Security (or later `DISABLE ROW LEVEL SECURITY`), permissive write RLS policies, and unguarded `DELETE`/`UPDATE` (including inside `WITH` CTEs).
+  - Copy-pasted canonical helpers silently drifting across stateless agent sessions.
+
+`agentlint` replaces human-ergonomics linting with **four agent-native pillars**:
+
+1. **Invariant & Soundness** — Compiler-enforced exhaustiveness, field-exhaustive codecs, fail-closed error handling, bounded deserialization, durability syncs, symlink/TOCTOU safety, TypeScript soundness, SQL migration & RLS invariants, and structural clone detection.
+2. **Declared Invariants (`agentlint.toml`)** — Zero-code declarative enforcement of architectural boundaries, single-owner authority, mandatory call-site pairings, required file headers, and custom literal/regex rules.
+3. **Agent Cognition & Context Physics** — Module token bands (not 80-column line wraps), root-cause context-cone bottlenecks, fan-in god hubs, 1-hop grep-ability (no glob re-exports or arbitrary `export default` renaming), and single-impl abstraction tax.
+4. **Human-Linter Hostility Audit** — Audits `Cargo.toml` `[workspace.lints.rust]`, `clippy.toml`, `rustfmt.toml`, JSONC `tsconfig.json` (following `extends`), and `.eslintrc` for rules that actively sabotage coding agents.
+
+---
+
+## Real-World Benchmarks (Single-Pass, Lock-Free)
+
+`agentlint` never executes target code, never runs build scripts, never follows symlinks, and never touches `target/` or acquires Cargo locks — making it safe inside live post-edit agent hooks and parallel multi-agent swarms.
+
+Measured on Apple Silicon (release build `0.1.0`, cold run across full workspaces):
+
+| Repository | Languages | Files | Lines | Prod Tokens | Time | Notable Findings |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| `agentlint` (self-dogfood) | Rust | 38 | 13,886 | 120k | **29 ms** | **0 errors, 0 warnings, 0 info** |
+| `express` | JS | 148 | 22,676 | 44k | **18 ms** | 1 monolith (`lib/response.js`, 1,076 lines), 0 errors |
+| `fastify` | JS / TS | 305 | 85,427 | 149k | **36 ms** | 5 monoliths, 4 cone hubs (`fastify.js`, `ConeFiles=32`) |
+| `hono` | TS / JS | 418 | 98,623 | 299k | **53 ms** | 532 TS escape hatches, 21 swallowed catches, 12 cone hubs |
+| `zod` | TS / JS | 530 | 107,753 | 691k | **59 ms** | 48 wildcard re-exports, 13 monoliths, 35 swallowed catches |
+| `alacritty` | Rust | 88 | 33,891 | 279k | **70 ms** | 2 cone hubs (`input/mod.rs`, `ConeFiles=72`), 7 monoliths |
+| `ripgrep` | Rust | 105 | 58,530 | 384k | **75 ms** | Hostile `rustfmt.toml` (`max_width = 79`), 49k-token `flags/defs.rs` |
+| `helix` | Rust / JS / SQL | 269 | 109,685 | 848k | **191 ms** | 35 glob re-exports, 23 monoliths, 7 cone hubs, 1 symlink-unsafe walk |
+| `typst` | Rust / JS | 423 | 170,911 | 1.62M | **231 ms** | 140 wildcard barrel re-exports, 58 monoliths, 12 cone hubs |
+| `RustPython` | Rust / JS | 647 | 540,979 | 6.02M | **751 ms** | 161 monoliths, 68 structural clones, 244 enum wildcards |
+
+---
+
+## Installation
+
+Requires Rust **1.100+** (edition 2024). Build from a local checkout:
+
+```bash
+cargo install --path crates/agentlint-cli --locked
+```
+
+Or build without installing globally:
+
+```bash
+cargo build --workspace --release --locked
+./target/release/agentlint --help
+```
+
+---
+
+## Quick Start
+
+```bash
+# 1. Zero-config architectural & invariant audit on any repository (or a single file!)
+agentlint audit .
+agentlint audit src/lib.rs
+
+# 2. Fast CI / post-edit agent hook check (exits 2 on findings >= --fail-on, 1 on operational/CLI error)
+agentlint check . --format agent-md --fail-on error
+
+# 3. Scope diagnostics to one path or language (aliases supported: rs, ts, typescript, javascript)
+agentlint check . --only crates/my-core --lang rust --format agent --fail-on warning
+
+# 4. Adopt incrementally on an existing human codebase via ratchet baselines
+agentlint check . --write-baseline .agentlint-baseline.json
+agentlint check . --baseline .agentlint-baseline.json --fail-on warning
+
+# 5. Select or ignore specific rules/prefixes on the CLI
+agentlint check . --select "rust/*" --ignore "rust/hostile-rustfmt-config"
+
+# 6. Generate a starter agentlint.toml tailored to detected workspace packages
+agentlint init . --write
+
+# 7. Inspect all 45 registered rules or explain any specific rule
+agentlint rules
+agentlint explain rust/wildcard-match-workspace-enum
+```
+
+### Standard Linter Ergonomics
+- **`.gitignore` & `.agentlintignore` awareness** by default (disable with `--no-ignore`); symlinks are never followed.
+- **Per-path overrides (`[[overrides]]`)** and **config inheritance (`extends = "../base.toml"`)** with cycle detection.
+- **Justified inline suppressions**: `// agentlint-ignore[rule-id]: <reason>` or `// agentlint-ignore-file[rule-id]: <reason>` (also `--` in SQL and `/* ... */` block comments). Bare suppressions without a reason fail with `core/unjustified-suppression`; stale directives emit `core/unused-suppression`; repo-declared invariants (`invariant/*`) cannot be silenced inline unless `invariants.allow_inline_ignore = true`.
+- **Fail-closed gates**: unknown config keys (`deny_unknown_fields`), malformed globs/regexes, unknown rule IDs, unknown `--lang` values, bad `--only` paths, and syntax/UTF-8 parse errors (`core/parse-error`) all fail explicitly instead of silently returning clean.
+
+### Output Formats
+- `--format human` — Terminal scorecard grouped by pillar, top rules, and ranked agent-friction hotspots.
+- `--format agent` — Structured JSON report with `why_agents_care` and `remediation` fields for automated agent loops.
+- `--format agent-md` — Compact Markdown bullet checklist optimized for agent post-edit hooks.
+- `--format sarif` — SARIF 2.1.0 JSON with RFC 3986 percent-encoded URIs, `originalUriBaseIds`, and `tool.driver.rules` metadata.
+
+### Exit Codes (`check`)
+- `0` — Clean (no findings at or above `--fail-on`).
+- `2` — Findings detected at or above `--fail-on` (`error`, `warning`, or `info`).
+- `1` — Operational or CLI usage error (invalid flags, bad config, unreadable path, unknown language/rule).
+
+---
+
+## Declarative Invariants & Custom Rules (`agentlint.toml`)
+
+Turn prose rules in `AGENTS.md` / `CLAUDE.md` into deterministic, zero-code checks:
+
+```toml
+# Optional shared base configuration
+# extends = "../agentlint.base.toml"
+
+[workspace]
+exclude = ["target/**", ".git/**", "**/node_modules/**", ".lake/**", "**/dist/**", "**/build/**"]
+
+[thresholds]
+warn_prod_tokens = 7500
+max_prod_tokens = 10000
+max_prod_lines = 800
+max_context_cone_files = 16
+max_context_cone_tokens = 60000
+max_fan_in = 16
+min_clone_ast_nodes = 40
+max_file_bytes = 16777216
+
+[rules]
+# Override any rule or wildcard prefix: "off" | "info" | "warning" | "error"
+# "rust/wildcard-match-workspace-enum" = "error"
+
+[[overrides]]
+files = ["src/pages/**/*.tsx"]
+rules = { "js/default-export-grep-hostility" = "off" }
+
+[invariants]
+forbid_home_paths = true
+forbid_external_deps = false
+allow_inline_ignore = false
+
+[[invariants.required_header]]
+glob = "crates/**/*.rs"
+line = 1
+contains = "#![forbid(unsafe_code)]"
+reason = "Every Rust source file must forbid unsafe code on line 1."
+
+[[invariants.boundary]]
+name = "core-layer-isolation"
+from = ["crates/my-core/**"]
+forbid_packages = ["my-legacy-crate"]
+reason = "Core domain layer must not depend on legacy crates."
+
+[[invariants.authority]]
+name = "single-token-minter"
+symbol = "VerifiedCommit"
+allow_in = ["crates/store/src/bridge.rs"]
+reason = "Only the verified bridge may mint or reference VerifiedCommit."
+
+[[invariants.mandatory_pair]]
+name = "rehydrate-after-load"
+trigger = "from_bytes"
+require_in_file = ["rehydrate_key_cache"]
+scope = ["crates/eval/**", "crates/runtime/**"]
+reason = "Every restored model must rehydrate its key cache before inference."
+
+[[invariants.forbidden_pattern]]
+name = "no-math-random"
+id = "custom/no-math-random"
+glob = "src/**/*.{js,ts}"
+regex = "Math\\.random\\s*\\("
+severity = "error"
+remediation = "Use crypto.randomBytes / crypto.getRandomValues for security-sensitive values."
+reason = "Math.random() is not cryptographically secure."
+```
+
+See [`examples/`](examples/) for complete starter configs for human-to-agent migration and strict agent-native repositories.
+
+---
+
+## Rule Catalog (45 Built-In Rules)
+
+Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-readable metadata.
+
+### Core (10 Language-Agnostic Rules)
+| Rule ID | Pillar | Default | What it catches |
+| :--- | :--- | :--- | :--- |
+| `core/parse-error` | Invariant | `error` | Syntax error, invalid UTF-8, or oversized file exceeding `max_file_bytes` (fails closed). |
+| `core/module-token-monolith` | Cognition | `warning` / `error` | Production file exceeds agent single-read token or line budget (excludes inline tests). |
+| `core/context-cone-bloat` | Cognition | `warning` | Root-cause hub whose transitive internal import cone exceeds file/token budget. |
+| `core/god-hub-fan-in` | Cognition | `info` | Non-contract implementation module imported directly by too many files. |
+| `core/grep-hostile-reexport` | Cognition | `warning` | Wildcard barrel re-export (`pub use x::*`, `export *`) obscuring canonical symbol locations. |
+| `core/single-impl-abstraction` | Cognition | `info` | Private workspace trait/interface with 1 production impl on a workspace type and 0 polymorphic uses. |
+| `core/duplicate-invariant-helper` | Invariant | `warning` / `info` | Structurally identical non-trivial function duplicated across files. |
+| `core/dead-safety-helper` | Invariant | `error` / `warning` | Non-public production function with 0 production callers/refs (test-only or `#[allow(dead_code)]`). |
+| `core/unjustified-suppression` | Invariant | `error` | `agentlint-ignore[...]` missing `: <reason>`, naming an unknown rule, or targeting a locked declared invariant. |
+| `core/unused-suppression` | Cognition | `warning` | Inline `agentlint-ignore[...]` directive that matched no diagnostic. |
+
+### Declared Invariants (7 Rules)
+`invariant/home-path-leak`, `invariant/external-dep-forbidden`, `invariant/required-header`, `invariant/dependency-boundary`, `invariant/single-owner-authority`, `invariant/mandatory-pair`, `invariant/forbidden-pattern` (plus user-defined custom IDs).
+
+### Rust Plugin (`agentlint-lang-rust`, 15 Rules)
+| Rule ID | Pillar | Default | What it catches |
+| :--- | :--- | :--- | :--- |
+| `rust/wildcard-match-workspace-enum` | Invariant | `error` / `warning` / `info` | `_ =>` / `other =>` catch-all on a workspace non-`#[non_exhaustive]` enum (including `Self::` inside impls). |
+| `rust/codec-field-elision` | Invariant | `error` | Struct pattern `..` inside serialization/deserialization/hashing/equality code or trait impls. |
+| `rust/swallowed-critical-result` | Invariant | `error` | `let _ =`, `let _: T =`, `.ok();`, `if let Err(_) = {}`, or catch-all `Err(_) => {} / () / continue / Default::default()` discarding critical calls. |
+| `rust/nan-mul-zero-sanitizer` | Invariant | `error` | Polarity-aware non-finite float guard multiplying the checked place by `0.0` or comparing `== NAN`. |
+| `rust/unbounded-deser-alloc` | Invariant | `warning` | Uncapped `with_capacity(n)` / `reserve(n)` / `vec![0; n]` in byte-reading functions, or TOCTOU `metadata()` + `fs::read`. |
+| `rust/atomic-write-hygiene` | Invariant | `warning` | `fs::rename` without `sync_all`/`sync_dir`, or `remove_dir_all` in non-test production code. |
+| `rust/symlink-unsafe-dir-walk` | Invariant | `warning` | `fs::read_dir` loop calling `path.is_dir()` (follows symlinks) instead of `entry.file_type()` / `symlink_metadata()`. |
+| `rust/toctou-exists-then-write` | Invariant | `warning` | `path.exists()` guard before `fs::write`/`File::create` (TOCTOU + dangling symlink) instead of `File::create_new`. |
+| `rust/release-vanishing-invariant` | Invariant | `info` | `debug_assert!` inside a `Result`-returning production function (vanishes in `--release`). |
+| `rust/narrowing-cast-or-wrapping` | Invariant | `warning` / `info` | `wrapping_{add,sub,mul}` outside bitwise/LCG PRNG/cursor code, or range-unchecked `as u8`/`as u16` in `Result` functions. |
+| `rust/silent-cap-or-starvation` | Invariant | `warning` | Caller-supplied budget parameter silently clamped downward via `.min(CONST)`. |
+| `rust/hot-loop-sort-work` | Cognition | `warning` | `.clone()`, `format!`, or heap allocations inside `.sort_by(...)` comparators. |
+| `rust/hostile-clippy-config` | Hostile Config | `warning` | `clippy::pedantic`/`nursery` set to `deny`/`forbid`, or `too-many-lines-threshold < 80`. |
+| `rust/hostile-rustfmt-config` | Hostile Config | `info` | Narrow `max_width < 80` in `rustfmt.toml`. |
+| `rust/missing-workspace-safety-lints` | Hostile Config | `info` | Missing `[workspace.lints.rust]` baseline in workspace `Cargo.toml`. |
+
+### JavaScript / TypeScript Plugin (`agentlint-lang-js`, 8 Rules)
+| Rule ID | Pillar | Default | What it catches |
+| :--- | :--- | :--- | :--- |
+| `js/swallowed-catch` | Invariant | `error` | Empty `catch {}` block or no-op `.catch(() => {})` promise rejection handler. |
+| `js/ts-escape-hatch` | Invariant | `error` / `info` | `any`, `as unknown as`, and `@ts-ignore` / `@ts-nocheck` (in parsed AST comments, never string literals). |
+| `js/dynamic-code-or-eval` | Invariant | `error` | `eval(...)` or `new Function(...)`. |
+| `js/dynamic-sql-interpolation` | Invariant | `warning` | Unproven dynamic template/concatenation inside `.prepare`/`.query`/`.execute`/`.exec`/`.raw`/`$queryRawUnsafe` (uses scoped AST dataflow to exempt proven static SQL & `?`-placeholder generators). |
+| `js/unhandled-json-parse` | Invariant | `info` | `JSON.parse(...)` outside an active `try` block (reset across nested callbacks). |
+| `js/default-export-grep-hostility` | Cognition | `info` | `export default` outside known framework bundler configs. |
+| `js/loose-tsconfig` | Hostile Config | `warning` / `info` | `tsconfig.json` (JSONC + `extends`-aware) omitting `strict: true` or `noUncheckedIndexedAccess: true`. |
+| `js/hostile-eslint-config` | Hostile Config | `warning` | Active ESLint `max-lines-per-function < 60` rule. |
+
+### SQL Plugin (`agentlint-lang-sql`, 5 Rules)
+| Rule ID | Pillar | Default | What it catches |
+| :--- | :--- | :--- | :--- |
+| `sql/table-missing-rls` | Invariant | `warning` | Table in an RLS-enabled Postgres migration tree lacking active `ROW LEVEL SECURITY` (ordered cross-file `ENABLE`/`DISABLE` replay). |
+| `sql/permissive-rls-policy` | Invariant | `error` | Permissive write RLS policy with unconditional `USING (true)` / `WITH CHECK (true)` for non-admin roles. |
+| `sql/unguarded-mutation` | Invariant | `error` | `DELETE` or `UPDATE` without `WHERE` (including inside `WITH` CTEs). |
+| `sql/plaintext-secret-column` | Invariant | `warning` | Text column named like a credential (`password`/`secret`/`token`/`api_key`) without hash/encrypted qualifier. |
+| `sql/select-star-in-view` | Invariant | `warning` | `CREATE VIEW` using `SELECT *` instead of explicit projected columns. |
+
+---
+
+## Pluggable Multi-Language Architecture
+
+`agentlint` is built from day one for mixed-language repositories:
+
+```text
+crates/
+├── agentlint-core/       # Language-agnostic IR, unified walker, parallel workspace graph, suppressions, baselines, invariants, reporters
+├── agentlint-lang-rust/  # Pluggable Rust 2024 module (single-pass syn AST + dataflow + inline #[cfg(test)] isolation)
+├── agentlint-lang-js/    # Pluggable JS/TS module (oxc_parser ESM/CJS/JSX/TSX/MTS/CTS + JSONC config audit)
+├── agentlint-lang-sql/   # Pluggable SQL module (statement/trigger/dollar-quote splitter + sqlparser PG/SQLite AST)
+└── agentlint-cli/        # Unified `agentlint` binary registering all active language plugins
+```
+
+Adding a new language (`agentlint-lang-python`, `agentlint-lang-go`, `agentlint-lang-c`, `agentlint-lang-lean`, ...) requires implementing one trait — `agentlint_core::plugin::LanguagePlugin` — and registering it in `agentlint-cli`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact plugin checklist.
+
+---
+
+## License
+
+Dual-licensed under either:
+
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.
