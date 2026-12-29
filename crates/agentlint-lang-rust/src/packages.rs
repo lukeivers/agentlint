@@ -121,12 +121,29 @@ pub fn discover_rust_packages(
             .and_then(|p| rel_path_utf8(root, p).ok())
             .unwrap_or_default();
 
+        // Capture explicit `[lib].path` or first `[[bin]].path` from Cargo.toml so crates with
+        // custom source roots (e.g. `path = "main.rs"` at crate root) map cleanly.
+        let entry_file = doc
+            .get("lib")
+            .and_then(toml::Value::as_table)
+            .and_then(|t| t.get("path"))
+            .and_then(toml::Value::as_str)
+            .or_else(|| {
+                doc.get("bin")
+                    .and_then(toml::Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(toml::Value::as_table)
+                    .and_then(|t| t.get("path"))
+                    .and_then(toml::Value::as_str)
+            })
+            .map(str::to_string);
+
         manifests.push(PackageManifest {
             name: name.to_string(),
             manifest_path: wf.rel_path.clone(),
             root_dir,
             language: "rust".into(),
-            entry_file: None,
+            entry_file,
             internal_deps,
             external_deps,
         });

@@ -4,6 +4,7 @@ use agentlint_core::baseline::BaselineFile;
 use agentlint_core::diagnostic::Severity;
 use agentlint_core::{Engine, RunOptions};
 use agentlint_lang_js::JsPlugin;
+use agentlint_lang_lean::LeanPlugin;
 use agentlint_lang_rust::RustPlugin;
 use agentlint_lang_sql::SqlPlugin;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -65,7 +66,7 @@ enum Command {
         /// Restrict emitted diagnostics to specific file/dir paths (still builds full workspace graph).
         #[arg(long)]
         only: Vec<String>,
-        /// Restrict analysis to specific languages (`rust`/`rs`, `js`/`ts`/`typescript`, `sql`).
+        /// Restrict analysis to specific languages (`rust`/`rs`, `js`/`ts`/`typescript`, `sql`, `lean`/`lean4`).
         #[arg(long)]
         lang: Vec<String>,
         /// Run only rules matching these IDs or wildcard prefixes (e.g. `rust/*`, `invariant/*`).
@@ -104,7 +105,7 @@ enum Command {
         /// Restrict emitted diagnostics to specific file/dir paths.
         #[arg(long)]
         only: Vec<String>,
-        /// Restrict analysis to specific languages (`rust`/`rs`, `js`/`ts`/`typescript`, `sql`).
+        /// Restrict analysis to specific languages (`rust`/`rs`, `js`/`ts`/`typescript`, `sql`, `lean`/`lean4`).
         #[arg(long)]
         lang: Vec<String>,
         /// Run only rules matching these IDs or wildcard prefixes.
@@ -143,7 +144,7 @@ enum Command {
     },
     /// List all registered rules across active language plugins.
     Rules {
-        /// Filter rules by language (`core`, `rust`/`rs`, `js`/`ts`, `sql`).
+        /// Filter rules by language (`core`, `rust`/`rs`, `js`/`ts`, `sql`, `lean`/`lean4`).
         #[arg(long)]
         lang: Option<String>,
         /// Emit rules as JSON.
@@ -163,6 +164,7 @@ fn build_engine() -> Engine {
     engine.register_plugin(Box::new(RustPlugin::new()));
     engine.register_plugin(Box::new(JsPlugin::new()));
     engine.register_plugin(Box::new(SqlPlugin::new()));
+    engine.register_plugin(Box::new(LeanPlugin::new()));
     engine
 }
 
@@ -377,8 +379,13 @@ fn main() -> ExitCode {
         }
         Command::Explain { rule_id } => match engine.explain_rule(&rule_id) {
             Ok(meta) => {
+                let comment_prefix = if matches!(meta.language.as_str(), "sql" | "lean") {
+                    "--"
+                } else {
+                    "//"
+                };
                 let text = format!(
-                    "Rule:     {}\nLanguage: {}\nPillar:   {}\nDefault:  {}\n\nSummary:\n  {}\n\nWhy Agents Care:\n  {}\n\nConfiguration (`agentlint.toml`):\n  [rules]\n  \"{}\" = \"off\" # or \"info\" | \"warning\" | \"error\"\n\nInline Suppression (requires explicit justification):\n  // agentlint-ignore[{}]: <specific technical reason>\n",
+                    "Rule:     {}\nLanguage: {}\nPillar:   {}\nDefault:  {}\n\nSummary:\n  {}\n\nWhy Agents Care:\n  {}\n\nConfiguration (`agentlint.toml`):\n  [rules]\n  \"{}\" = \"off\" # or \"info\" | \"warning\" | \"error\"\n\nInline Suppression (requires explicit justification):\n  {} agentlint-ignore[{}]: <specific technical reason>\n",
                     meta.id,
                     meta.language,
                     meta.pillar.label(),
@@ -386,6 +393,7 @@ fn main() -> ExitCode {
                     meta.summary,
                     meta.why_agents_care,
                     meta.id,
+                    comment_prefix,
                     meta.id
                 );
                 if let Err(e) = write_stdout(&text) {

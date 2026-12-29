@@ -11,6 +11,7 @@ use crate::rules_numeric_caps;
 use agentlint_core::ir::{
     CallFact, EnumFact, FileFacts, FunctionFact, ImplFact, ImportFact, ReexportFact, StructFact,
     SymbolRefFact, TraitFact, TraitUseFact, TraitUseKind, compute_line_starts, estimate_tokens,
+    is_generated_source,
 };
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -31,6 +32,7 @@ pub fn extract_rust_file(
     let total_tokens = estimate_tokens(source);
     let first_line = source.lines().next().unwrap_or("").to_string();
     let (module_segments, is_entrypoint, is_lib_root) = derive_module_segments(rel_path);
+    let is_generated = is_generated_source(source, "rust");
 
     let mut facts = FileFacts {
         rel_path: rel_path.to_string(),
@@ -38,6 +40,7 @@ pub fn extract_rust_file(
         module_segments,
         language: "rust".into(),
         is_test_file,
+        is_generated,
         is_entrypoint,
         is_lib_root,
         total_lines,
@@ -171,7 +174,9 @@ impl<'a> RustExtractor<'a> {
             raw_path: segs.join("::"),
             target_package: Some(first.clone()),
             target_segments: segs[1..].to_vec(),
+            imported_symbols: Vec::new(),
             is_wildcard: false,
+            is_reexport: false,
             line,
             in_test: self.in_test,
         });
@@ -243,7 +248,9 @@ impl<'ast, 'a> Visit<'ast> for RustExtractor<'a> {
             raw_path: name.clone(),
             target_package: Some(name),
             target_segments: Vec::new(),
+            imported_symbols: Vec::new(),
             is_wildcard: false,
+            is_reexport: false,
             line: node.extern_token.span.start().line,
             in_test,
         });
@@ -422,20 +429,14 @@ impl<'ast, 'a> Visit<'ast> for RustExtractor<'a> {
         let mut flat_paths = Vec::new();
         flatten_use_tree(&node.tree, Vec::new(), &mut flat_paths);
 
-        for (mut segments, is_wildcard) in flat_paths {
+        for item in flat_paths {
+            let mut segments = item.segments;
+            let is_wildcard = item.is_wildcard;
             let raw_path = if is_wildcard {
                 format!("{}::*", segments.join("::"))
             } else {
                 segments.join("::")
             };
-
-            if is_reexport {
-                self.facts.reexports.push(ReexportFact {
-                    raw_path: raw_path.clone(),
-                    is_wildcard,
-                    line,
-                });
-            }
 
             // Adjust `super::` inside inline `mod inner { ... }` so it doesn't climb past
             // the enclosing file's module level!
@@ -459,11 +460,34 @@ impl<'ast, 'a> Visit<'ast> for RustExtractor<'a> {
                 Vec::new()
             };
 
+            if is_reexport {
+                let exported_symbols = if !is_wildcard
+                    && let Some(orig) = segments.last()
+                    && orig != "self"
+                {
+                    let exp = item.alias.clone().unwrap_or_else(|| orig.clone());
+                    vec![(exp, orig.clone())]
+                } else {
+                    Vec::new()
+                };
+                self.facts.reexports.push(ReexportFact {
+                    raw_path: raw_path.clone(),
+                    source_path: raw_path.clone(),
+                    target_package: target_package.clone(),
+                    target_segments: target_segments.clone(),
+                    exported_symbols,
+                    is_wildcard,
+                    line,
+                });
+            }
+
             self.facts.imports.push(ImportFact {
                 raw_path,
                 target_package,
                 target_segments,
+                imported_symbols: Vec::new(),
                 is_wildcard,
+                is_reexport,
                 line,
                 in_test,
             });

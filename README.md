@@ -81,7 +81,7 @@ agentlint audit src/lib.rs
 # 2. Fast CI / post-edit agent hook check (exits 2 on findings >= --fail-on, 1 on operational/CLI error)
 agentlint check . --format agent-md --fail-on error
 
-# 3. Scope diagnostics to one path or language (aliases supported: rs, ts, typescript, javascript)
+# 3. Scope diagnostics to one path or language (aliases supported: rs, ts, typescript, javascript, lean4)
 agentlint check . --only crates/my-core --lang rust --format agent --fail-on warning
 
 # 4. Adopt incrementally on an existing human codebase via ratchet baselines
@@ -94,7 +94,7 @@ agentlint check . --select "rust/*" --ignore "rust/hostile-rustfmt-config"
 # 6. Generate a starter agentlint.toml tailored to detected workspace packages
 agentlint init . --write
 
-# 7. Inspect all 45 registered rules or explain any specific rule
+# 7. Inspect all 57 registered rules or explain any specific rule
 agentlint rules
 agentlint explain rust/wildcard-match-workspace-enum
 ```
@@ -102,7 +102,7 @@ agentlint explain rust/wildcard-match-workspace-enum
 ### Standard Linter Ergonomics
 - **`.gitignore` & `.agentlintignore` awareness** by default (disable with `--no-ignore`); symlinks are never followed.
 - **Per-path overrides (`[[overrides]]`)** and **config inheritance (`extends = "../base.toml"`)** with cycle detection.
-- **Justified inline suppressions**: `// agentlint-ignore[rule-id]: <reason>` or `// agentlint-ignore-file[rule-id]: <reason>` (also `--` in SQL and `/* ... */` block comments). Bare suppressions without a reason fail with `core/unjustified-suppression`; stale directives emit `core/unused-suppression`; repo-declared invariants (`invariant/*`) cannot be silenced inline unless `invariants.allow_inline_ignore = true`.
+- **Justified inline suppressions**: `// agentlint-ignore[rule-id]: <reason>` or `// agentlint-ignore-file[rule-id]: <reason>` (also `--` in SQL/Lean, `/- ... -/` in Lean, and `/* ... */` block comments). Bare suppressions without a reason fail with `core/unjustified-suppression`; stale directives emit `core/unused-suppression`; repo-declared invariants (`invariant/*`) cannot be silenced inline unless `invariants.allow_inline_ignore = true`.
 - **Fail-closed gates**: unknown config keys (`deny_unknown_fields`), malformed globs/regexes, unknown rule IDs, unknown `--lang` values, bad `--only` paths, and syntax/UTF-8 parse errors (`core/parse-error`) all fail explicitly instead of silently returning clean.
 
 ### Output Formats
@@ -127,14 +127,14 @@ Turn prose rules in `AGENTS.md` / `CLAUDE.md` into deterministic, zero-code chec
 # extends = "../agentlint.base.toml"
 
 [workspace]
-exclude = ["target/**", ".git/**", "**/node_modules/**", ".lake/**", "**/dist/**", "**/build/**"]
+exclude = ["target/**", ".git/**", "**/node_modules/**", ".lake/**", "**/.lake/**", "**/dist/**", "**/build/**"]
 
 [thresholds]
 warn_prod_tokens = 7500
 max_prod_tokens = 10000
 max_prod_lines = 800
-max_context_cone_files = 16
-max_context_cone_tokens = 60000
+max_context_cone_files = 32
+max_context_cone_tokens = 80000
 max_fan_in = 16
 min_clone_ast_nodes = 40
 max_file_bytes = 16777216
@@ -191,7 +191,7 @@ See [`examples/`](examples/) for complete starter configs for human-to-agent mig
 
 ---
 
-## Rule Catalog (45 Built-In Rules)
+## Rule Catalog (57 Built-In Rules)
 
 Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-readable metadata.
 
@@ -252,6 +252,22 @@ Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-
 | `sql/plaintext-secret-column` | Invariant | `warning` | Text column named like a credential (`password`/`secret`/`token`/`api_key`) without hash/encrypted qualifier. |
 | `sql/select-star-in-view` | Invariant | `warning` | `CREATE VIEW` using `SELECT *` instead of explicit projected columns. |
 
+### Lean 4 Plugin (`agentlint-lang-lean`, 12 Rules)
+| Rule ID | Pillar | Default | What it catches |
+| :--- | :--- | :--- | :--- |
+| `lean/proof-escape-hatch` | Invariant | `error` | `sorry` or `admit` proof escape hatches in production Lean files (lexically exact; ignores comments, strings, guillemets `«sorry»`, and field projections). |
+| `lean/custom-axiom` | Invariant | `error` | Custom `axiom` declarations in production Lean files. |
+| `lean/kernel-bypass` | Invariant | `error` | `native_decide`, `Lean.ofReduceBool`, `Lean.trustCompiler`, `@[implemented_by ...]`, `@[extern ...]`, or `unsafe` declarations. |
+| `lean/partial-definition` | Invariant | `warning` | `partial def` bypassing Lean's termination checker and creating opaque definitions. |
+| `lean/mega-barrel-import` | Cognition | `warning` | Root mega-barrel imports (`import Mathlib`, `Batteries`, `Aesop`, `Init`, `Std`) instead of targeted submodules. |
+| `lean/unscoped-set-option` | Cognition / Invariant | `warning` / `error` | File-wide `set_option` without `in` (elevated to `error` when disabling `linter.*`, `sorryAsError`, or enabling `autoImplicit`). |
+| `lean/unscoped-open` | Cognition | `info` | File-wide `open` / `open scoped` without `in` leaking namespace symbols across the file. |
+| `lean/global-attribute-mutation` | Cognition | `warning` | Unscoped `attribute [simp]` / `[ext]` / `[instance]` (without `local`/`scoped` or `in`) globally mutating existing symbols. |
+| `lean/non-terminal-simp` | Invariant | `warning` | Non-terminal bare `simp` / `simp [...]` (not `simp only [...]` or `simp?`) followed by another tactic in the same proof sequence. |
+| `lean/monolithic-tactic-block` | Cognition | `warning` | Single `by` tactic proof block exceeding 80 lines or 600 tokens without helper lemma decomposition. |
+| `lean/missing-auto-implicit-off` | Hostile Config | `warning` | Lake project (`lakefile.toml` or `lakefile.lean`) omitting `autoImplicit = false` (or `-DautoImplicit=false`). |
+| `lean/unpinned-toolchain` | Hostile Config | `warning` | Lake project missing `lean-toolchain` or tracking an unpinned channel (`stable`, `nightly`, `master`/`main`). |
+
 ---
 
 ## Pluggable Multi-Language Architecture
@@ -264,10 +280,11 @@ crates/
 ├── agentlint-lang-rust/  # Pluggable Rust 2024 module (single-pass syn AST + dataflow + inline #[cfg(test)] isolation)
 ├── agentlint-lang-js/    # Pluggable JS/TS module (oxc_parser ESM/CJS/JSX/TSX/MTS/CTS + JSONC config audit)
 ├── agentlint-lang-sql/   # Pluggable SQL module (statement/trigger/dollar-quote splitter + sqlparser PG/SQLite AST)
+├── agentlint-lang-lean/  # Pluggable Lean 4 module (pure-Rust lexer, indentation/scope parser, tactic analyzer, Lake config audit)
 └── agentlint-cli/        # Unified `agentlint` binary registering all active language plugins
 ```
 
-Adding a new language (`agentlint-lang-python`, `agentlint-lang-go`, `agentlint-lang-c`, `agentlint-lang-lean`, ...) requires implementing one trait — `agentlint_core::plugin::LanguagePlugin` — and registering it in `agentlint-cli`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact plugin checklist.
+Adding a new language (`agentlint-lang-python`, `agentlint-lang-go`, `agentlint-lang-c`, ...) requires implementing one trait — `agentlint_core::plugin::LanguagePlugin` — and registering it in `agentlint-cli`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact plugin checklist.
 
 ---
 

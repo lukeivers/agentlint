@@ -5,6 +5,7 @@ members = [
     "crates/agentlint-lang-rust",
     "crates/agentlint-lang-js",
     "crates/agentlint-lang-sql",
+    "crates/agentlint-lang-lean",
     "crates/agentlint-cli",
 ]
 

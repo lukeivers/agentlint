@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
+use crate::invariants_match::{is_preceded_by_lean_ident, lean_char_lit_len};
 use crate::ir::FileFacts;
 use std::collections::{HashMap, HashSet};
 
@@ -73,6 +74,7 @@ fn parse_file_directives(file: &FileFacts) -> Vec<ParsedDirective> {
         let after_bracket = rest[close_bracket + 1..].trim();
         let after_bracket = after_bracket
             .strip_suffix("*/")
+            .or_else(|| after_bracket.strip_suffix("-/"))
             .unwrap_or(after_bracket)
             .trim();
 
@@ -120,15 +122,17 @@ fn parse_file_directives(file: &FileFacts) -> Vec<ParsedDirective> {
     out
 }
 
-/// Whole-file lexical comment extractor (skips Rust `///`/`//!` doc comments, Rust raw strings
-/// `r#"..."#`, double-quoted strings, JS template literals `` `...` ``, SQL strings, and nested
-/// block comments accurately across newlines).
+/// Whole-file lexical comment extractor (skips Rust `///`/`//!` and Lean `/--`/`/-!` doc comments,
+/// Rust/Lean raw strings `r#"..."#`, double-quoted & Lean interpolated strings, Lean char literals
+/// without mis-lexing identifier primes `x'`, Lean guillemet identifiers `«...»`, JS template
+/// literals `` `...` ``, SQL strings, and nested block comments accurately across newlines).
 fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a str)> {
     let bytes = source.as_bytes();
     let len = bytes.len();
     let is_rust = language == "rust";
     let is_js = language == "js";
     let is_sql = language == "sql";
+    let is_lean = language == "lean";
 
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -143,11 +147,16 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
             continue;
         }
 
-        // Rust raw string literal: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`
-        if is_rust && b == b'r' {
-            let prev_ident = i > 0
-                && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
-                && !(bytes[i - 1] == b'b' || bytes[i - 1] == b'c');
+        // Rust raw string literal (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`)
+        // or Lean 4 raw string literal (`r#"..."#`, requires >= 1 `#`)
+        if (is_rust || is_lean) && b == b'r' {
+            let prev_ident = if is_lean {
+                is_preceded_by_lean_ident(source, i)
+            } else {
+                i > 0
+                    && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
+                    && !(bytes[i - 1] == b'b' || bytes[i - 1] == b'c')
+            };
             if !prev_ident {
                 let mut hashes = 0usize;
                 let mut j = i + 1;
@@ -155,7 +164,8 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
                     hashes += 1;
                     j += 1;
                 }
-                if j < len && bytes[j] == b'"' {
+                let min_hashes = if is_lean { 1 } else { 0 };
+                if hashes >= min_hashes && j < len && bytes[j] == b'"' {
                     i = j + 1;
                     while i < len {
                         if bytes[i] == b'\n' {
@@ -180,7 +190,46 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
             }
         }
 
-        // Double-quoted string literal (Rust, JS, SQL)
+        // Lean 4 French guillemet identifier `«...»`
+        if is_lean && b == 0xC2 && i + 1 < len && bytes[i + 1] == 0xAB {
+            i += 2;
+            while i < len {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                    i += 1;
+                } else if bytes[i] == 0xC2 && i + 1 < len && bytes[i + 1] == 0xBB {
+                    i += 2;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Lean 4 char literal `'a'`, `'\n'`, `'"'` (never mis-lexing identifier primes `x'`, `h''`)
+        if is_lean
+            && b == b'\''
+            && !is_preceded_by_lean_ident(source, i)
+            && let Some(clen) = lean_char_lit_len(&source[i..])
+        {
+            i += clen;
+            continue;
+        }
+
+        // Lean 4 interpolated string literal `s!"..."`, `m!"..."`, `f!"..."`
+        if is_lean
+            && matches!(b, b's' | b'm' | b'f')
+            && i + 2 < len
+            && bytes[i + 1] == b'!'
+            && bytes[i + 2] == b'"'
+            && !is_preceded_by_lean_ident(source, i)
+        {
+            i = skip_lean_interpolated_string(source, i + 3, &mut line);
+            continue;
+        }
+
+        // Double-quoted string literal (Rust, JS, SQL, Lean)
         if b == b'"' {
             i += 1;
             while i < len {
@@ -231,8 +280,8 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
             continue;
         }
 
-        // Line comment: `//` (non-SQL) or `--` (SQL)
-        if !is_sql && b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+        // Line comment: `//` (Rust/JS) or `--` (SQL/Lean; Lean has no `---` doc line comments)
+        if !is_sql && !is_lean && b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             let is_rust_doc = is_rust
                 && i + 2 < len
                 && (bytes[i + 2] == b'/' || bytes[i + 2] == b'!');
@@ -248,7 +297,7 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
             continue;
         }
 
-        if is_sql && b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+        if (is_sql || is_lean) && b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
             let comment_line = line;
             let content_start = i + 2;
             i += 2;
@@ -259,8 +308,43 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
             continue;
         }
 
-        // Block comment `/* ... */` (nested for Rust & SQL)
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+        // Lean 4 nested block comment `/- ... -/` (skip `/-- ... -/` and `/-! ... -/` doc comments;
+        // note `/--/` is an empty regular comment, not a doc comment).
+        if is_lean && b == b'/' && i + 1 < len && bytes[i + 1] == b'-' {
+            let is_empty_block = i + 3 < len && bytes[i + 2] == b'-' && bytes[i + 3] == b'/';
+            let is_lean_doc = !is_empty_block
+                && i + 2 < len
+                && (bytes[i + 2] == b'-' || bytes[i + 2] == b'!');
+            let comment_line = line;
+            let content_start = i + 2;
+            let mut depth = 1usize;
+            i += 2;
+            let mut content_end = i;
+            while i < len && depth > 0 {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                    i += 1;
+                } else if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'-' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'-' && i + 1 < len && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    if depth == 0 {
+                        content_end = i;
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if !is_lean_doc && content_start <= content_end {
+                out.push((comment_line, &source[content_start..content_end]));
+            }
+            continue;
+        }
+
+        // Block comment `/* ... */` (nested for Rust & SQL; never Lean)
+        if !is_lean && b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             let is_rust_doc = is_rust
                 && i + 2 < len
                 && (bytes[i + 2] == b'*' || bytes[i + 2] == b'!');
@@ -300,6 +384,89 @@ fn extract_real_comments<'a>(source: &'a str, language: &str) -> Vec<(usize, &'a
     }
 
     out
+}
+
+/// Skips past the closing `"` of a Lean 4 interpolated string (`s!"..."`, `m!"..."`, `f!"..."`),
+/// tracking `{ ... }` interpolation expressions including nested strings and comments.
+fn skip_lean_interpolated_string(source: &str, mut i: usize, line: &mut usize) -> usize {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            *line += 1;
+            i += 1;
+        } else if b == b'\\' && i + 1 < len {
+            if bytes[i + 1] == b'\n' {
+                *line += 1;
+            }
+            i += 2;
+        } else if b == b'"' {
+            return i + 1;
+        } else if b == b'{' {
+            let mut depth = 1usize;
+            i += 1;
+            while i < len && depth > 0 {
+                let c = bytes[i];
+                if c == b'\n' {
+                    *line += 1;
+                    i += 1;
+                } else if c == b'{' {
+                    depth += 1;
+                    i += 1;
+                } else if c == b'}' {
+                    depth -= 1;
+                    i += 1;
+                } else if c == b'"' {
+                    i += 1;
+                    while i < len {
+                        if bytes[i] == b'\n' {
+                            *line += 1;
+                        }
+                        if bytes[i] == b'\\' && i + 1 < len {
+                            if bytes[i + 1] == b'\n' {
+                                *line += 1;
+                            }
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else if c == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+                    i += 2;
+                    while i < len && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                } else if c == b'/' && i + 1 < len && bytes[i + 1] == b'-' {
+                    let mut cd = 1usize;
+                    i += 2;
+                    while i < len && cd > 0 {
+                        if bytes[i] == b'\n' {
+                            *line += 1;
+                            i += 1;
+                        } else if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'-' {
+                            cd += 1;
+                            i += 2;
+                        } else if bytes[i] == b'-' && i + 1 < len && bytes[i + 1] == b'/' {
+                            cd -= 1;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    i
 }
 
 pub struct SuppressionResult {

@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+use crate::extract_imports::{
+    record_dynamic_import, record_export_all, record_export_from, record_import_decl,
+};
 use crate::rules::{
     RULE_DEFAULT_EXPORT, RULE_DYNAMIC_EVAL, RULE_DYNAMIC_SQL, RULE_SWALLOWED_CATCH,
     RULE_TS_ESCAPE_HATCH, RULE_UNHANDLED_JSON_PARSE, SQL_EXEC_METHODS, SqlConstEnv,
@@ -9,8 +12,8 @@ use crate::rules::{
 };
 use agentlint_core::diagnostic::{Diagnostic, Pillar, Severity};
 use agentlint_core::ir::{
-    CallFact, EnumFact, FileFacts, FunctionFact, ImportFact, ReexportFact, SymbolRefFact,
-    TraitFact, byte_to_line, compute_line_starts, estimate_tokens,
+    CallFact, EnumFact, FileFacts, FunctionFact, ImportFact, SymbolRefFact, TraitFact,
+    byte_to_line, compute_line_starts, estimate_tokens, is_generated_source,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -36,6 +39,7 @@ pub fn extract_js_file(
     let total_tokens = estimate_tokens(source);
     let first_line = source.lines().next().unwrap_or("").to_string();
     let (module_segments, is_entrypoint) = derive_js_segments(rel_path);
+    let is_generated = is_generated_source(source, "js");
 
     let mut facts = FileFacts {
         rel_path: rel_path.to_string(),
@@ -43,6 +47,7 @@ pub fn extract_js_file(
         module_segments,
         language: "js".into(),
         is_test_file,
+        is_generated,
         is_entrypoint,
         is_lib_root: is_entrypoint,
         total_lines,
@@ -81,7 +86,7 @@ pub fn extract_js_file(
         }
     }
 
-    if !is_test_file {
+    if !is_test_file && !is_generated {
         scan_ts_suppression_comments(
             rel_path,
             source,
@@ -245,104 +250,38 @@ impl<'a, 'b> Visit<'a> for JsExtractor<'b> {
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        let raw_path = it.source.value.as_str().unwrap_or_default().to_string();
         let line = self.line(it.span.start);
-        let is_wildcard = it.specifiers.as_ref().is_some_and(|specs| {
-            specs.iter().any(|s| {
-                matches!(
-                    s,
-                    oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
-                )
-            })
-        });
-        if let Some(specs) = &it.specifiers {
-            for s in specs {
-                if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) = s {
-                    let sym = named.imported.name().as_str().to_string();
-                    if !sym.is_empty() {
-                        self.facts.symbol_refs.push(SymbolRefFact {
-                            name: sym.clone(),
-                            full_path: format!("{raw_path}::{sym}"),
-                            in_test: self.is_test_file,
-                            line,
-                        });
-                    }
-                }
-            }
-        }
-        let target_package = extract_js_package_name(&raw_path);
-        self.facts.imports.push(ImportFact {
-            raw_path,
-            target_package,
-            target_segments: Vec::new(),
-            is_wildcard,
-            line,
-            in_test: self.is_test_file,
-        });
+        record_import_decl(self.facts, it, line, self.is_test_file);
         walk::walk_import_declaration(self, it);
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
-        // Dynamic `import('legacy/sub')`
-        if let Expression::StringLiteral(lit) = &it.source
-            && let Some(spec) = lit.value.as_str()
-        {
-            self.facts.imports.push(ImportFact {
-                raw_path: spec.to_string(),
-                target_package: extract_js_package_name(spec),
-                target_segments: Vec::new(),
-                is_wildcard: false,
-                line: self.line(it.span.start),
-                in_test: self.is_test_file,
-            });
-        }
+        let line = self.line(it.span.start);
+        record_dynamic_import(self.facts, it, line, self.is_test_file);
         walk::walk_import_expression(self, it);
     }
 
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
         if !self.is_test_file {
-            let src = it.source.value.as_str().unwrap_or_default();
-            let raw_path = format!("export * from '{src}'");
-            self.facts.reexports.push(ReexportFact {
-                raw_path,
-                is_wildcard: true,
-                line: self.line(it.span.start),
-            });
-            self.facts.imports.push(ImportFact {
-                raw_path: src.to_string(),
-                target_package: extract_js_package_name(src),
-                target_segments: Vec::new(),
-                is_wildcard: true,
-                line: self.line(it.span.start),
-                in_test: false,
-            });
+            let line = self.line(it.span.start);
+            record_export_all(self.facts, it, line);
         }
         walk::walk_export_all_declaration(self, it);
     }
 
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
         if !self.is_test_file {
-            let src = it.source.value.as_str().unwrap_or_default().to_string();
-            let target_package = extract_js_package_name(&src);
-            self.facts.reexports.push(ReexportFact {
-                raw_path: src.clone(),
-                is_wildcard: false,
-                line: self.line(it.span.start),
-            });
-            self.facts.imports.push(ImportFact {
-                raw_path: src,
-                target_package,
-                target_segments: Vec::new(),
-                is_wildcard: false,
-                line: self.line(it.span.start),
-                in_test: false,
-            });
+            let line = self.line(it.span.start);
+            record_export_from(self.facts, it, line);
         }
         walk::walk_export_from_declaration(self, it);
     }
 
     fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
-        if !self.is_test_file && !is_framework_config_file(&self.facts.rel_path) {
+        if !self.is_test_file
+            && !self.facts.is_generated
+            && !is_framework_config_file(&self.facts.rel_path)
+        {
             self.facts.pending_diagnostics.push(Diagnostic {
                 rule_id: RULE_DEFAULT_EXPORT.into(),
                 language: "js".into(),
@@ -468,7 +407,7 @@ impl<'a, 'b> Visit<'a> for JsExtractor<'b> {
     }
 
     fn visit_ts_type(&mut self, it: &TSType<'a>) {
-        if !self.is_test_file && matches!(it, TSType::TSAnyKeyword(_)) {
+        if !self.is_test_file && !self.facts.is_generated && matches!(it, TSType::TSAnyKeyword(_)) {
             self.facts.pending_diagnostics.push(Diagnostic {
                 rule_id: RULE_TS_ESCAPE_HATCH.into(),
                 language: "js".into(),
@@ -492,6 +431,7 @@ impl<'a, 'b> Visit<'a> for JsExtractor<'b> {
 
     fn visit_ts_as_expression(&mut self, it: &TSAsExpression<'a>) {
         if !self.is_test_file
+            && !self.facts.is_generated
             && let Expression::TSAsExpression(inner) = &it.expression
             && matches!(
                 inner.type_annotation,
@@ -565,7 +505,9 @@ impl<'a, 'b> Visit<'a> for JsExtractor<'b> {
                         raw_path: spec.to_string(),
                         target_package: extract_js_package_name(spec),
                         target_segments: Vec::new(),
+                        imported_symbols: Vec::new(),
                         is_wildcard: false,
+                        is_reexport: false,
                         line,
                         in_test: self.is_test_file,
                     });

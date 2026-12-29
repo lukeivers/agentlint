@@ -156,7 +156,52 @@ pub(crate) fn resolve_js_package_import(
         .copied()
 }
 
-pub(crate) fn resolve_rust_import_target(
+/// Resolves a Lean 4 import strictly by exact full dot-separated module path across all Lean
+/// files in the workspace (both same-package and cross-package), with zero fuzzy fallback.
+pub(crate) fn resolve_lean_import(
+    src_pkg: Option<&str>,
+    target_segments: &[String],
+    lean_module_index: &HashMap<Vec<String>, Vec<usize>>,
+    packages: &[PackageManifest],
+    files: &[FileFacts],
+) -> Option<usize> {
+    if target_segments.is_empty() {
+        return None;
+    }
+    let candidates = lean_module_index.get(target_segments)?;
+    if candidates.len() == 1 {
+        return Some(candidates[0]);
+    }
+    if let Some(pkg_name) = src_pkg {
+        let norm_src = normalize_pkg_ident(pkg_name);
+        if let Some(&same_pkg) = candidates.iter().find(|&&idx| {
+            files[idx]
+                .package
+                .as_deref()
+                .is_some_and(|p| normalize_pkg_ident(p) == norm_src)
+        }) {
+            return Some(same_pkg);
+        }
+        if let Some(manifest) = packages
+            .iter()
+            .find(|p| p.language == "lean" && normalize_pkg_ident(&p.name) == norm_src)
+            && let Some(&dep_match) = candidates.iter().find(|&&idx| {
+                files[idx].package.as_deref().is_some_and(|cand_pkg| {
+                    let norm_cand = normalize_pkg_ident(cand_pkg);
+                    manifest
+                        .internal_deps
+                        .iter()
+                        .any(|d| normalize_pkg_ident(d) == norm_cand)
+                })
+            })
+        {
+            return Some(dep_match);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_rust_import_target_with_rest(
     lang: &str,
     src_pkg: Option<&str>,
     src_mod: &[String],
@@ -164,15 +209,28 @@ pub(crate) fn resolve_rust_import_target(
     target_segments: &[String],
     module_index: &HashMap<(String, String, Vec<String>), usize>,
     pkg_root_file: &HashMap<(String, String), usize>,
-) -> Option<usize> {
+    files: &[FileFacts],
+) -> Option<(usize, Vec<String>)> {
     match target_pkg {
-        Some("crate") => {
-            longest_prefix_module(lang, src_pkg?, target_segments, module_index, pkg_root_file)
-        }
+        Some("crate") => longest_prefix_module_with_rest(
+            lang,
+            src_pkg?,
+            target_segments,
+            module_index,
+            pkg_root_file,
+            files,
+        ),
         Some("self") => {
             let mut full = src_mod.to_vec();
             full.extend(target_segments.iter().cloned());
-            longest_prefix_module(lang, src_pkg?, &full, module_index, pkg_root_file)
+            longest_prefix_module_with_rest(
+                lang,
+                src_pkg?,
+                &full,
+                module_index,
+                pkg_root_file,
+                files,
+            )
         }
         Some("super") => {
             let mut full = src_mod.to_vec();
@@ -183,69 +241,99 @@ pub(crate) fn resolve_rust_import_target(
                 rest = &rest[1..];
             }
             full.extend(rest.iter().cloned());
-            longest_prefix_module(lang, src_pkg?, &full, module_index, pkg_root_file)
+            longest_prefix_module_with_rest(
+                lang,
+                src_pkg?,
+                &full,
+                module_index,
+                pkg_root_file,
+                files,
+            )
         }
         Some(first) => {
             if let Some(pkg) = src_pkg {
                 let mut rel_segs = src_mod.to_vec();
                 rel_segs.push(first.to_string());
                 rel_segs.extend(target_segments.iter().cloned());
-                if let Some(idx) = longest_nonempty_module(lang, pkg, &rel_segs, module_index) {
-                    return Some(idx);
+                if let Some(found) = longest_nonempty_module_with_rest(lang, pkg, &rel_segs, module_index) {
+                    return Some(found);
                 }
                 if !src_mod.is_empty() {
                     let mut root_segs = vec![first.to_string()];
                     root_segs.extend(target_segments.iter().cloned());
-                    if let Some(idx) = longest_nonempty_module(lang, pkg, &root_segs, module_index) {
-                        return Some(idx);
+                    if let Some(found) = longest_nonempty_module_with_rest(lang, pkg, &root_segs, module_index) {
+                        return Some(found);
                     }
                 }
             }
             let norm = normalize_pkg_ident(first);
-            longest_prefix_module(lang, &norm, target_segments, module_index, pkg_root_file)
+            longest_prefix_module_with_rest(
+                lang,
+                &norm,
+                target_segments,
+                module_index,
+                pkg_root_file,
+                files,
+            )
         }
-        None => longest_prefix_module(lang, src_pkg?, target_segments, module_index, pkg_root_file),
+        None => longest_prefix_module_with_rest(
+            lang,
+            src_pkg?,
+            target_segments,
+            module_index,
+            pkg_root_file,
+            files,
+        ),
     }
 }
 
-fn longest_nonempty_module(
+fn longest_nonempty_module_with_rest(
     lang: &str,
     pkg: &str,
     segments: &[String],
     module_index: &HashMap<(String, String, Vec<String>), usize>,
-) -> Option<usize> {
+) -> Option<(usize, Vec<String>)> {
     let mut len = segments.len();
     while len > 0 {
         let key = (lang.to_string(), pkg.to_string(), segments[..len].to_vec());
         if let Some(&found) = module_index.get(&key) {
-            return Some(found);
+            return Some((found, segments[len..].to_vec()));
         }
         len -= 1;
     }
     None
 }
 
-fn longest_prefix_module(
+fn longest_prefix_module_with_rest(
     lang: &str,
     pkg: &str,
     segments: &[String],
     module_index: &HashMap<(String, String, Vec<String>), usize>,
     pkg_root_file: &HashMap<(String, String), usize>,
-) -> Option<usize> {
-    let mut len = segments.len();
-    loop {
-        let key = (lang.to_string(), pkg.to_string(), segments[..len].to_vec());
-        if let Some(&found) = module_index.get(&key) {
-            return Some(found);
-        }
-        if len == 0 {
-            break;
-        }
-        len -= 1;
+    files: &[FileFacts],
+) -> Option<(usize, Vec<String>)> {
+    if let Some(found) = longest_nonempty_module_with_rest(lang, pkg, segments, module_index) {
+        return Some(found);
     }
-    pkg_root_file
-        .get(&(lang.to_string(), pkg.to_string()))
+    // Only fall back to crate root (`src/lib.rs` or `src/main.rs`) when either:
+    // - `segments.len() <= 1` (referencing a crate-root item like `crate::fatal` or `my_crate::Foo`), OR
+    // - the root is a library root (`src/lib.rs`, which commonly re-exports nested modules/paths).
+    // Never blindly map unresolved deep `crate::missing_mod::Item` paths onto a binary `src/main.rs`!
+    let root_idx = module_index
+        .get(&(lang.to_string(), pkg.to_string(), Vec::new()))
         .copied()
+        .or_else(|| pkg_root_file.get(&(lang.to_string(), pkg.to_string())).copied())?;
+    if segments.len() <= 1 || files[root_idx].is_lib_root {
+        Some((root_idx, segments.to_vec()))
+    } else {
+        None
+    }
+}
+
+/// Canonical context-cone budget check (single source of truth for BFS chain capture,
+/// hub-inheritance deduplication, and `core/context-cone-bloat` diagnostics).
+pub fn cone_exceeds_budget(cone: &ContextCone, max_files: usize, max_tokens: usize) -> bool {
+    cone.reachable_files > max_files || cone.total_prod_tokens > max_tokens
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -287,7 +375,15 @@ pub(crate) fn compute_context_cone_idx(
     }
 
     let reachable_files = visited_count.saturating_sub(1);
-    let sample_chain = if reachable_files > max_files || total_tokens > max_tokens {
+    let mut cone = ContextCone {
+        reachable_files,
+        total_prod_tokens: total_tokens,
+        max_depth,
+        sample_chain: Vec::new(),
+        inherited_from: None,
+        downstream_inheritors: 0,
+    };
+    if cone_exceeds_budget(&cone, max_files, max_tokens) {
         let mut chain_idxs = Vec::new();
         let mut cur = deepest;
         chain_idxs.push(cur);
@@ -296,20 +392,11 @@ pub(crate) fn compute_context_cone_idx(
             chain_idxs.push(cur);
         }
         chain_idxs.reverse();
-        chain_idxs
+        cone.sample_chain = chain_idxs
             .into_iter()
             .map(|i| files[i].rel_path.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    ContextCone {
-        reachable_files,
-        total_prod_tokens: total_tokens,
-        max_depth,
-        sample_chain,
-        inherited_from: None,
-        downstream_inheritors: 0,
+            .collect();
     }
+
+    cone
 }

@@ -4,7 +4,7 @@ mod splitter;
 
 use agentlint_core::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
 use agentlint_core::graph::WorkspaceContext;
-use agentlint_core::ir::{FileFacts, PackageManifest, estimate_tokens};
+use agentlint_core::ir::{FileFacts, PackageManifest, estimate_tokens, is_generated_source};
 use agentlint_core::plugin::LanguagePlugin;
 use agentlint_core::walk::WalkedFile;
 use splitter::split_sql_statements;
@@ -279,6 +279,7 @@ fn extract_sql_file(
         module_segments: Vec::new(),
         language: "sql".into(),
         is_test_file,
+        is_generated: is_generated_source(source, "sql"),
         is_entrypoint: false,
         is_lib_root: false,
         total_lines,

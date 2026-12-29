@@ -4,6 +4,8 @@ pub mod baseline;
 pub mod config;
 pub mod diagnostic;
 pub mod graph;
+mod graph_barrels;
+mod graph_build;
 mod graph_resolve;
 pub mod invariants;
 mod invariants_match;
@@ -19,7 +21,8 @@ use baseline::BaselineFile;
 use config::{AgentLintConfig, RuleLevelOverride, WorkspaceConfig};
 use diagnostic::{Diagnostic, RuleMeta, Severity};
 use globset::GlobMatcher;
-use graph::{WorkspaceContext, WorkspaceGraph};
+use graph::WorkspaceContext;
+use graph_build::build_workspace_graph;
 use ir::{FileFacts, PackageManifest};
 use plugin::LanguagePlugin;
 use rayon::prelude::*;
@@ -299,7 +302,7 @@ impl Engine {
 
         // Build cross-file, cross-language graph inside the dedicated worker pool.
         let graph = pool.install(|| {
-            WorkspaceGraph::build(
+            build_workspace_graph(
                 packages,
                 files,
                 config.thresholds.min_clone_ast_nodes,

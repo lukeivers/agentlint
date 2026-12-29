@@ -1,14 +1,14 @@
 # Dogfooding agentlint on itself!
 
 [workspace]
-exclude = ["target/**", ".git/**"]
+exclude = ["target/**", ".git/**", "benchmarks/tasks/repros/**"]
 
 [thresholds]
 warn_prod_tokens = 7500
 max_prod_tokens = 10000
 max_prod_lines = 800
-max_context_cone_files = 16
-max_context_cone_tokens = 60000
+max_context_cone_files = 32
+max_context_cone_tokens = 80000
 max_fan_in = 16
 min_clone_ast_nodes = 40
 
@@ -27,5 +27,9 @@ reason = "Every Rust source file in agentlint must forbid unsafe code on line 1.
 [[invariants.boundary]]
 name = "core-stays-language-agnostic"
 from = ["crates/agentlint-core/**"]
-forbid_packages = ["agentlint-lang-rust", "agentlint-lang-js", "agentlint-lang-sql", "agentlint-cli"]
+forbid_packages = ["agentlint-lang-rust", "agentlint-lang-js", "agentlint-lang-sql", "agentlint-lang-lean", "agentlint-cli"]
 reason = "agentlint-core must remain 100% language-agnostic so new language plugins compose cleanly."
+
+[[overrides]]
+files = ["benchmarks/arm_c/*.mjs"]
+rules = { "js/default-export-grep-hostility" = "off" }

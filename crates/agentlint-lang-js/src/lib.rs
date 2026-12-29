@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod extract;
+mod extract_imports;
 mod packages;
 mod rules;
 mod rules_config;

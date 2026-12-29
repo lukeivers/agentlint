@@ -671,3 +671,81 @@ async fn async_test_is_exempt() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rust_binary_root_selective_pub_use_and_non_cargo_demo_files_are_scoped_cleanly() {
+    let dir = make_temp_workspace(
+        "rust_binary_and_selective_barrel",
+        &[
+            (
+                "agentlint.toml",
+                "[thresholds]\nmax_context_cone_files = 2\nmax_context_cone_tokens = 100000\n",
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"mybin\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[[bin]]\nname = \"mybin\"\npath = \"src/main.rs\"\n",
+            ),
+            ("src/types.rs", "pub struct Small(pub u32);\n"),
+            ("src/heavy1.rs", "pub fn h1() -> u32 { 1 }\n"),
+            ("src/heavy2.rs", "pub fn h2() -> u32 { 2 }\n"),
+            ("src/heavy3.rs", "pub fn h3() -> u32 { 3 }\n"),
+            // Pure explicit `pub use` barrel mod.rs
+            (
+                "src/facade/mod.rs",
+                "pub use crate::types::Small;\npub use crate::heavy1::h1;\npub use crate::heavy2::h2;\npub use crate::heavy3::h3;\n",
+            ),
+            // Selective caller only imports `Small` via `facade::Small` -> 1 file (<= 2 -> CLEAN!)
+            (
+                "src/caller.rs",
+                "use crate::facade::Small;\npub fn make() -> Small { Small(1) }\n",
+            ),
+            // Top-level subcommand called ONLY by src/main.rs (domain_fan_in == 0 -> Info, NOT Warning!)
+            (
+                "src/cmd.rs",
+                "use crate::heavy1::h1;\nuse crate::heavy2::h2;\nuse crate::heavy3::h3;\npub fn run() -> u32 { h1() + h2() + h3() }\n",
+            ),
+            // Binary entrypoint wires everything together -> exempt!
+            (
+                "src/main.rs",
+                "mod types;\nmod heavy1;\nmod heavy2;\nmod heavy3;\nmod facade;\nmod caller;\nmod cmd;\nuse crate::caller::make;\nuse crate::cmd::run;\nfn main() { let _ = (make(), run()); }\n",
+            ),
+            // Unrelated demo snippet under `etc/` must NOT attach phantom edges to `src/main.rs`!
+            (
+                "etc/demo/main.rs",
+                "use crate::something;\nfn main() {}\n",
+            ),
+        ],
+    );
+
+    let report = run_engine(&dir);
+
+    // 1. `src/main.rs` is exempt (zero domain_fan_in because `etc/demo/main.rs` is NOT part of `mybin`).
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "core/context-cone-bloat" && d.file == "src/main.rs"),
+        "src/main.rs wrongly flagged for cone bloat: {:#?}",
+        report.diagnostics
+    );
+
+    // 2. `src/caller.rs` using selective `crate::facade::Small` only pulls `src/types.rs` (CLEAN!).
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "core/context-cone-bloat" && d.file == "src/caller.rs"),
+        "selective Rust pub use pulled unrelated heavy modules: {:#?}",
+        report.diagnostics
+    );
+
+    // 3. `src/cmd.rs` (domain_fan_in == 0, called only from `src/main.rs`) reports `Info`, NOT `Warning`!
+    let cmd_diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.rule_id == "core/context-cone-bloat" && d.file == "src/cmd.rs")
+        .expect("expected Info cone diagnostic on top-level subcommand src/cmd.rs");
+    assert_eq!(cmd_diag.severity, agentlint_core::diagnostic::Severity::Info);
+
+    let _ = fs::remove_dir_all(&dir);
+}

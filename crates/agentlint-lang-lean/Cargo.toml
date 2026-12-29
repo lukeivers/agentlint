@@ -1,0 +1,17 @@
+[package]
+name = "agentlint-lang-lean"
+description = "Pluggable Lean 4 language module (lexer, indentation-aware parser, tactic analyzer, Lake config audit) for agentlint"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+agentlint-core = { path = "../agentlint-core", version = "0.1.0" }
+toml.workspace = true

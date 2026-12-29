@@ -318,3 +318,107 @@ export function endpointB() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selective_barrel_reexports_shrink_cones_while_wildcards_and_namespaces_stay_conservative() {
+    let dir = make_temp_js(
+        "js_selective_barrels",
+        &[
+            (
+                "agentlint.toml",
+                "[thresholds]\nmax_context_cone_files = 2\nmax_context_cone_tokens = 100000\n",
+            ),
+            (
+                "package.json",
+                r#"{"name": "app", "private": true, "type": "module"}"#,
+            ),
+            ("src/a.ts", "export const A = 1;\n"),
+            ("src/b.ts", "export const B = 2;\n"),
+            ("src/c.ts", "export const C = 3;\n"),
+            ("src/d.ts", "export const D = 4;\n"),
+            // Chained explicit barrel: barrel2 re-exports A as Alpha; barrel1 re-exports Alpha + B + C + D
+            ("src/barrel2.ts", "export { A as Alpha } from './a';\n"),
+            (
+                "src/barrel1.ts",
+                concat!(
+                    "export { Alpha } from './barrel2';\n",
+                    "export { B } from './b';\n",
+                    "export { C } from './c';\n",
+                    "export { D } from './d';\n",
+                ),
+            ),
+            // Wildcard barrel MUST still pull everything conservatively!
+            (
+                "src/wildcard_barrel.ts",
+                "export * from './a';\nexport * from './b';\nexport * from './c';\nexport * from './d';\n",
+            ),
+            // Selective caller only pulls `a.ts` (1 file <= 2 -> CLEAN!)
+            (
+                "src/selective_caller.ts",
+                "import { Alpha } from './barrel1';\nexport const x = Alpha;\n",
+            ),
+            // Namespace caller (`import * as all`) pulls ALL 4 re-exports -> MUST exceed cone budget!
+            (
+                "src/namespace_caller.ts",
+                "import * as all from './barrel1';\nexport const y = all.Alpha;\n",
+            ),
+            // Caller of wildcard barrel pulls ALL 4 -> MUST exceed cone budget!
+            (
+                "src/wildcard_caller.ts",
+                "import { A } from './wildcard_barrel';\nexport const z = A;\n",
+            ),
+            // Auto-generated schema file with `any` skips `js/ts-escape-hatch`, but NOT `eval()`!
+            (
+                "src/gen_schema.ts",
+                "/** Automatically generated — DO NOT EDIT */\nexport type X = any;\nexport const bad = eval('1');\n",
+            ),
+        ],
+    );
+
+    let mut engine = Engine::new();
+    engine.register_plugin(Box::new(JsPlugin::new()));
+    let report = engine.run(&dir, &RunOptions::default()).expect("run");
+
+    let cone_diags: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "core/context-cone-bloat")
+        .map(|d| d.file.as_str())
+        .collect();
+
+    // 1. Pure explicit barrel `barrel1.ts` and its selective caller are CLEAN!
+    assert!(
+        !cone_diags.contains(&"src/barrel1.ts"),
+        "pure explicit barrel should not trigger cone bloat: {cone_diags:?}"
+    );
+    assert!(
+        !cone_diags.contains(&"src/selective_caller.ts"),
+        "selective named import pulled unrelated barrel modules: {cone_diags:?}"
+    );
+
+    // 2. Namespace import (`import * as all`) and wildcard barrel (`export *`) STILL trigger bloat!
+    assert!(
+        cone_diags.contains(&"src/namespace_caller.ts"),
+        "namespace import of barrel should stay conservative: {cone_diags:?}"
+    );
+    assert!(
+        cone_diags.contains(&"src/wildcard_barrel.ts"),
+        "wildcard barrel must still trigger cone bloat: {cone_diags:?}"
+    );
+
+    // 3. Generated file skips `js/ts-escape-hatch` (`any`) while still catching `js/dynamic-code-or-eval`!
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "js/ts-escape-hatch" && d.file == "src/gen_schema.ts")
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "js/dynamic-code-or-eval" && d.file == "src/gen_schema.ts")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

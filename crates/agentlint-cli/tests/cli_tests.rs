@@ -40,9 +40,10 @@ fn rules_json_lists_core_and_rust_rules() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("valid JSON rules output");
     let arr = parsed.as_array().expect("rules array");
-    assert!(arr.len() >= 20, "expected >= 20 registered rules, got {}", arr.len());
+    assert!(arr.len() >= 55, "expected >= 55 registered rules, got {}", arr.len());
     assert!(arr.iter().any(|r| r["language"] == "core"));
     assert!(arr.iter().any(|r| r["language"] == "rust"));
+    assert!(arr.iter().any(|r| r["language"] == "lean"));
 }
 
 #[test]

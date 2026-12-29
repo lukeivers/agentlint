@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "agentlint-core",
  "agentlint-lang-js",
+ "agentlint-lang-lean",
  "agentlint-lang-rust",
  "agentlint-lang-sql",
  "clap",
@@ -39,6 +40,14 @@ dependencies = [
  "oxc_span",
  "oxc_syntax",
  "serde_json",
+]
+
+[[package]]
+name = "agentlint-lang-lean"
+version = "0.1.0"
+dependencies = [
+ "agentlint-core",
+ "toml",
 ]
 
 [[package]]

@@ -135,7 +135,11 @@ pub(crate) fn detect_workspace_root(file_path: &Path) -> PathBuf {
                 best_fallback = Some(cur.to_path_buf());
             }
         }
-        if cur.join("package.json").is_file() && best_fallback.is_none() {
+        if (cur.join("package.json").is_file()
+            || cur.join("lakefile.toml").is_file()
+            || cur.join("lakefile.lean").is_file())
+            && best_fallback.is_none()
+        {
             best_fallback = Some(cur.to_path_buf());
         }
         let Some(parent) = cur.parent() else {
@@ -159,6 +163,7 @@ pub(crate) fn make_error_file_facts(
         module_segments: Vec::new(),
         language: lang.to_string(),
         is_test_file,
+        is_generated: false,
         is_entrypoint: false,
         is_lib_root: false,
         total_lines: 0,
@@ -196,14 +201,48 @@ pub(crate) fn find_owning_package<'a>(
         if pkg.language != lang {
             continue;
         }
-        if pkg.root_dir.is_empty()
-            || rel_path == pkg.root_dir
-            || rel_path.starts_with(&format!("{}/", pkg.root_dir))
-        {
+        let sub_rel = if pkg.root_dir.is_empty() {
+            Some(rel_path)
+        } else if rel_path == pkg.root_dir {
+            Some("")
+        } else {
+            rel_path.strip_prefix(&format!("{}/", pkg.root_dir))
+        };
+        if let Some(sub) = sub_rel {
+            // For Rust packages, only files inside real Cargo target trees belong to the crate
+            // (prevents standalone doc/demo `.rs` snippets under `etc/` or `docs/` from polluting
+            // the crate's module graph or attaching phantom edges to `src/main.rs`).
+            if lang == "rust" && !is_rust_cargo_target_path(sub, pkg.entry_file.as_deref()) {
+                continue;
+            }
             return Some(pkg.name.as_str());
         }
     }
     None
+}
+
+fn is_rust_cargo_target_path(sub_rel: &str, entry_file: Option<&str>) -> bool {
+    if let Some(entry) = entry_file {
+        let clean = entry.trim_start_matches("./");
+        if sub_rel == clean {
+            return true;
+        }
+        // If Cargo.toml sets `[lib].path` / `[[bin]].path` outside `src/` (e.g. `main.rs` at crate root
+        // in `ripgrep/crates/core`), treat that entry's parent directory as a valid Cargo source root.
+        if let Some((parent, _)) = clean.rsplit_once('/') {
+            if sub_rel.starts_with(&format!("{parent}/")) {
+                return true;
+            }
+        } else {
+            // Entry sits directly at crate root (e.g. `main.rs` or `lib.rs`): accept crate-local files.
+            return true;
+        }
+    }
+    sub_rel == "build.rs"
+        || sub_rel.starts_with("src/")
+        || sub_rel.starts_with("tests/")
+        || sub_rel.starts_with("benches/")
+        || sub_rel.starts_with("examples/")
 }
 
 pub(crate) fn format_starter_config(defaults: &WorkspaceConfig, pkgs: &[PackageManifest]) -> String {
@@ -224,8 +263,8 @@ pub(crate) fn format_starter_config(defaults: &WorkspaceConfig, pkgs: &[PackageM
     out.push_str("warn_prod_tokens = 7500\n");
     out.push_str("max_prod_tokens = 10000\n");
     out.push_str("max_prod_lines = 800\n");
-    out.push_str("max_context_cone_files = 16\n");
-    out.push_str("max_context_cone_tokens = 60000\n");
+    out.push_str("max_context_cone_files = 32\n");
+    out.push_str("max_context_cone_tokens = 80000\n");
     out.push_str("max_fan_in = 16\n");
     out.push_str("min_clone_ast_nodes = 40\n\n");
     out.push_str("[rules]\n");

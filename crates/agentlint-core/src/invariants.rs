@@ -2,8 +2,9 @@
 
 use crate::config::ForbiddenPatternRule;
 use crate::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
-use crate::graph::{
-    WorkspaceContext, is_relative_js_specifier, normalize_pkg_ident, resolve_relative_import,
+use crate::graph::{WorkspaceContext, normalize_pkg_ident};
+use crate::graph_resolve::{
+    is_relative_js_specifier, resolve_lean_import, resolve_relative_import,
 };
 use crate::invariants_match::{
     find_home_path_leak, matches_symbol_path, pattern_matches_line, strip_comments_by_line,
@@ -197,7 +198,7 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
             .collect();
 
         for pkg in &ctx.graph.packages {
-            let probes = [
+            let mut probes = vec![
                 pkg.manifest_path.clone(),
                 format!("{}/lib.rs", pkg.root_dir),
                 format!("{}/src/lib.rs", pkg.root_dir),
@@ -205,6 +206,14 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                 format!("{}/src/index.ts", pkg.root_dir),
                 format!("{}/src/index.js", pkg.root_dir),
             ];
+            if let Some(entry) = &pkg.entry_file {
+                let clean = entry.trim_start_matches("./");
+                if pkg.root_dir.is_empty() {
+                    probes.push(clean.to_string());
+                } else {
+                    probes.push(format!("{}/{clean}", pkg.root_dir));
+                }
+            }
             let pkg_matches = probes.iter().any(|p| matches_any(&from_matchers, p.trim_start_matches('/')));
             if pkg_matches {
                 for dep in pkg.internal_deps.iter().chain(pkg.external_deps.iter()) {
@@ -249,6 +258,21 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                     && is_relative_js_specifier(&imp.raw_path)
                     && let Some(target_idx) =
                         resolve_relative_import(&file.rel_path, &imp.raw_path, &ctx.graph.file_by_path)
+                    && let Some(target_pkg) = &ctx.graph.files[target_idx].package
+                    && forbid_pkgs_norm.contains(&normalize_pkg_ident(target_pkg))
+                {
+                    pkg_hit = true;
+                }
+                // Enforce boundaries across Lean dot-separated module imports into a forbidden package!
+                if !pkg_hit
+                    && file.language == "lean"
+                    && let Some(target_idx) = resolve_lean_import(
+                        file.package.as_deref(),
+                        &imp.target_segments,
+                        &ctx.graph.lean_module_index,
+                        &ctx.graph.packages,
+                        &ctx.graph.files,
+                    )
                     && let Some(target_pkg) = &ctx.graph.files[target_idx].package
                     && forbid_pkgs_norm.contains(&normalize_pkg_ident(target_pkg))
                 {
@@ -396,7 +420,10 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
         };
         let compiled_regex = rule.regex.as_deref().and_then(|r| Regex::new(r).ok());
         let match_comments = rule.literal.as_deref().is_some_and(|lit| {
-            lit.starts_with("//") || lit.starts_with("/*") || lit.starts_with("--")
+            lit.starts_with("//")
+                || lit.starts_with("/*")
+                || lit.starts_with("--")
+                || lit.starts_with("/-")
         });
         let sev = match rule.severity {
             Some(ov) => match ov.into_severity() {

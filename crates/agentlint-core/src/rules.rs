@@ -2,6 +2,7 @@
 
 use crate::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
 use crate::graph::WorkspaceContext;
+use crate::graph_resolve::cone_exceeds_budget;
 use std::collections::HashSet;
 
 pub const RULE_PARSE_ERROR: &str = "core/parse-error";
@@ -104,7 +105,7 @@ pub fn run_core_rules(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
             });
         }
 
-        if file.is_test_file {
+        if file.is_test_file || file.is_generated {
             continue;
         }
 
@@ -152,17 +153,40 @@ pub fn run_core_rules(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
             });
         }
 
-        // 2. Context cone budget (report root-cause hubs cleanly instead of spamming every downstream leaf;
-        //    exempt zero-fan-in binary composition roots like `src/main.rs` which wire the whole binary!)
-        let is_binary_composition_root = file.is_entrypoint
-            && !file.is_lib_root
-            && ctx.graph.fan_in.get(&file.rel_path).copied().unwrap_or(0) == 0;
+        // 2. Context cone budget (report root-cause hubs cleanly instead of spamming every downstream leaf):
+        //    - Exempt binary composition roots (`src/main.rs`, `src/bin/*.rs`) when zero domain modules depend on them.
+        //    - Exempt pure explicit named re-export facades (`export { A } from './a'`, zero wildcards, zero logic).
+        //    - Report shared multi-caller domain hub bottlenecks (`domain_fan_in >= 2` or `downstream_inheritors >= 2`
+        //      or `is_lib_root`) as `Warning`; report top-level composition leaves (`domain_fan_in == 0`) and
+        //      single-caller pipeline stages (`domain_fan_in == 1` with <= 1 inheritor) as `Info` so agents are
+        //      never pushed into carving tiny sibling helper files out of cohesive moderate-sized modules.
+        let domain_fan = ctx
+            .graph
+            .domain_fan_in
+            .get(&file.rel_path)
+            .copied()
+            .unwrap_or(0);
+        let is_binary_composition_root = file.is_entrypoint && !file.is_lib_root && domain_fan == 0;
+        let is_pure_barrel = ctx.graph.pure_explicit_barrels.contains(&file.rel_path);
         if !is_binary_composition_root
+            && !is_pure_barrel
             && let Some(cone) = ctx.graph.context_cones.get(&file.rel_path)
-            && (cone.reachable_files > t.max_context_cone_files
-                || cone.total_prod_tokens > t.max_context_cone_tokens)
+            && cone_exceeds_budget(cone, t.max_context_cone_files, t.max_context_cone_tokens)
             && cone.inherited_from.is_none()
         {
+            let is_shared_hub = domain_fan >= 2 || cone.downstream_inheritors >= 2 || file.is_lib_root;
+            let severity = if is_shared_hub {
+                Severity::Warning
+            } else {
+                Severity::Info
+            };
+            let role_label = if is_shared_hub {
+                "Context-cone bottleneck"
+            } else if domain_fan == 1 {
+                "Single-caller pipeline cone"
+            } else {
+                "Top-level composition cone"
+            };
             let inherit_note = if cone.downstream_inheritors > 0 {
                 format!(
                     " (bloat inherited by {} downstream files)",
@@ -175,16 +199,16 @@ pub fn run_core_rules(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                 rule_id: RULE_CONTEXT_CONE.into(),
                 language: file.language.clone(),
                 pillar: Pillar::Cognition,
-                severity: Severity::Warning,
+                severity,
                 file: file.rel_path.clone(),
                 line: 1,
                 symbol: None,
                 message: format!(
-                    "Context-cone bottleneck: transitive import cone spans {} files (~{} prod tokens, max depth {}){inherit_note}.",
+                    "{role_label}: transitive import cone spans {} files (~{} prod tokens, max depth {}){inherit_note}.",
                     cone.reachable_files, cone.total_prod_tokens, cone.max_depth
                 ),
                 why_agents_care: "Large transitive cones force agents to chase many files and exhaust attention budget before making a local change.".into(),
-                remediation: "Break this bottleneck hub: separate lightweight shared types from heavy implementations and eliminate barrel re-exports.".into(),
+                remediation: "Break this bottleneck hub: sever cycles, separate lightweight shared types from heavy implementations, and eliminate wildcard barrel re-exports (avoid carving tiny helper files out of cohesive <6k-token modules).".into(),
                 evidence: Some(format!("deepest_chain={}", cone.sample_chain.join(" -> "))),
             });
         }

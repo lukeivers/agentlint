@@ -21,5 +21,6 @@ agentlint-core = { path = "../agentlint-core", version = "0.1.0" }
 agentlint-lang-rust = { path = "../agentlint-lang-rust", version = "0.1.0" }
 agentlint-lang-js = { path = "../agentlint-lang-js", version = "0.1.0" }
 agentlint-lang-sql = { path = "../agentlint-lang-sql", version = "0.1.0" }
+agentlint-lang-lean = { path = "../agentlint-lang-lean", version = "0.1.0" }
 clap.workspace = true
 serde_json.workspace = true

@@ -8,8 +8,8 @@ exclude = ["target/**", ".git/**", "benches/**", "examples/**"]
 warn_prod_tokens = 7500
 max_prod_tokens = 10000
 max_prod_lines = 800
-max_context_cone_files = 16
-max_context_cone_tokens = 60000
+max_context_cone_files = 32
+max_context_cone_tokens = 80000
 max_fan_in = 16
 min_clone_ast_nodes = 40
 

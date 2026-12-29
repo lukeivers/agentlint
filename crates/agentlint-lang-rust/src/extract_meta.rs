@@ -135,15 +135,25 @@ pub fn derive_module_segments(rel_path: &str) -> (Vec<String>, bool, bool) {
     if let Some(last) = parts.last() {
         match last.as_str() {
             "lib" => {
-                is_entrypoint = true;
+                is_entrypoint = parts.len() == 1;
                 is_lib_root = parts.len() == 1;
                 parts.pop();
             }
-            "main" | "mod" => {
-                is_entrypoint = true;
+            "main" => {
+                // `src/main.rs` or `src/bin/<name>/main.rs` are true binary entrypoints.
+                is_entrypoint = parts.len() == 1 || parts.first().map(String::as_str) == Some("bin");
                 parts.pop();
             }
-            _ => {}
+            "mod" => {
+                // Submodule directory roots (`src/foo/mod.rs`) are module files, NOT binary entrypoints.
+                parts.pop();
+            }
+            _ => {
+                // `src/bin/<tool>.rs` is also a binary entrypoint.
+                if parts.len() == 2 && parts[0] == "bin" {
+                    is_entrypoint = true;
+                }
+            }
         }
     }
 
@@ -181,7 +191,14 @@ pub fn collect_macro_calls(
     }
 }
 
-pub fn flatten_use_tree(tree: &UseTree, mut prefix: Vec<String>, out: &mut Vec<(Vec<String>, bool)>) {
+#[derive(Debug, Clone)]
+pub struct FlattenedUse {
+    pub segments: Vec<String>,
+    pub alias: Option<String>,
+    pub is_wildcard: bool,
+}
+
+pub fn flatten_use_tree(tree: &UseTree, mut prefix: Vec<String>, out: &mut Vec<FlattenedUse>) {
     match tree {
         UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
@@ -189,14 +206,26 @@ pub fn flatten_use_tree(tree: &UseTree, mut prefix: Vec<String>, out: &mut Vec<(
         }
         UseTree::Name(n) => {
             prefix.push(n.ident.to_string());
-            out.push((prefix, false));
+            out.push(FlattenedUse {
+                segments: prefix,
+                alias: None,
+                is_wildcard: false,
+            });
         }
         UseTree::Rename(r) => {
             prefix.push(r.ident.to_string());
-            out.push((prefix, false));
+            out.push(FlattenedUse {
+                segments: prefix,
+                alias: Some(r.rename.to_string()),
+                is_wildcard: false,
+            });
         }
         UseTree::Glob(_) => {
-            out.push((prefix, true));
+            out.push(FlattenedUse {
+                segments: prefix,
+                alias: None,
+                is_wildcard: true,
+            });
         }
         UseTree::Group(g) => {
             for item in &g.items {
