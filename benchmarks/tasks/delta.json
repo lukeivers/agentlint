@@ -1,0 +1,138 @@
+{
+  "repo": "dandavison/delta",
+  "base_commit": "61dfa32",
+  "tasks": [
+    {
+      "id": "delta_pr2482",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2482 (merged 2026-12-28)",
+      "prompt": "When git has `diff.suppressBlankEmpty` enabled (or with `diff -u --suppress-blank-empty`, or when a patch has trailing whitespace stripped), blank context lines inside a hunk arrive as empty lines (`\"\"`) instead of a single space (`\" \"`).\n\nCurrently, delta writes those empty context lines out raw without counting them as hunk context lines, causing every subsequent line number in the hunk to be off by one per blank line — breaking `--line-numbers`, `--side-by-side`, `{line}` hyperlinks, `--zero-style=raw --line-numbers`, and `--color-only --line-numbers`.\n\nFix delta so that empty context lines inside a hunk are handled identically to single-space context lines (preserving exact input text under `--color-only` while still advancing line numbers properly under `--color-only --line-numbers`, and not swallowing genuine blank separator lines outside a hunk).",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2482.rs",
+        "dest": "tests/bench_eval_delta_pr2482.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2482"]
+      }
+    },
+    {
+      "id": "delta_pr2500",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2500 (merged 2026-12-29)",
+      "prompt": "Running `diff -r a b | delta` (recursive normal diff without `-u`) drops all actual file changes.\n\nIn normal diff format, a `diff -r a/changed b/changed` line is followed by normal diff change commands like `2c2` or `1a2,3` and `<`/`>` lines (never `---`/`+++` or `@@` headers). Currently delta enters the diff-header state on the `diff -r` line and never leaves it, so all change commands and `<`/`>` lines are skipped as header metadata.\n\nFix delta so that when a `diff` line is followed by normal diff change commands (such as `2c2`, `1a2,3`, `4d3`), delta leaves the diff-header state and passes that section through unchanged rather than dropping the changes.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2500.rs",
+        "dest": "tests/bench_eval_delta_pr2500.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2500"]
+      }
+    },
+    {
+      "id": "delta_pr2504",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2504 (merged 2026-12-29)",
+      "prompt": "Piping ripgrep JSON output into `delta --color-only` (`rg --json ... | delta --color-only`) panics with a string mismatch error while trying to superimpose style sections.\n\nBecause `--color-only` guarantees preserving the input's exact text (which reformatting ripgrep JSON into search-result rows would violate), `delta --color-only` should leave ripgrep JSON lines untouched and pass them through as-is without panicking.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2504.rs",
+        "dest": "tests/bench_eval_delta_pr2504.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2504"]
+      }
+    },
+    {
+      "id": "delta_pr2501",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2501 (merged 2026-12-29)",
+      "prompt": "Running `delta cat --lines=2 --lines=4` on stdin stalls after line 4 arrives if the upstream writer keeps the pipe open.\n\nBoth `--color=never` (which attempts to read past the last requested line) and `--color=always` (which buffers until EOF before highlighting) wait indefinitely instead of finishing once the last requested line has been read and emitted.\n\nFix `delta cat` so that when bounded `--lines` ranges are requested on stdin, both plain (`--color=never`) and colored (`--color=always`) renderers stop reading and exit cleanly as soon as the highest requested line has been processed, without waiting for EOF.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2501.rs",
+        "dest": "tests/bench_eval_delta_pr2501.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2501"]
+      }
+    },
+    {
+      "id": "delta_pr2502",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2502 (merged 2026-12-29)",
+      "prompt": "With git's default `core.quotePath = true`, non-ASCII filenames in diffs are quoted with octal escapes, e.g. `\"b/\\303\\274n\\303\\257.txt\"` for `ünï.txt`, and embedded quotes/backslashes are escaped (e.g. `\"b/a \\\"b\\\".txt\"`).\n\nCurrently delta strips the surrounding double quotes but leaves the octal/backslash escape sequences undecoded in file headers, rename/copy headers, and hyperlinks.\n\nFix delta to decode git's C-style quoted path escapes (octal UTF-8 byte sequences, `\\\"`, `\\\\`, etc.) whenever a filename in diff headers or rename/copy lines was quoted, while leaving unquoted paths untouched and keeping invalid UTF-8 or dangerous control characters escaped. Quoted renames/copies should still produce a single matching file header.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2502.rs",
+        "dest": "tests/bench_eval_delta_pr2502.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2502"]
+      }
+    },
+    {
+      "id": "delta_pr2478",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2478 (merged 2026-12-28)",
+      "prompt": "When running `git diff /tmp/dir-1 /tmp/dir-2` on renamed or copied files, git preserves the leading `/` in `rename from /tmp/dir-1/one.rs` and `rename to /tmp/dir-2/two.rs`, but omits the leading `/` in `--- a/tmp/dir-1/one.rs` and `+++ b/tmp/dir-2/two.rs`.\n\nBecause the two path pairs do not match verbatim, delta prints two separate file headers: first the renamed header with leading slashes, and then a second header without leading slashes.\n\nFix delta so that when the rename/copy header paths are absolute and the subsequent `---`/`+++` paths match them minus the leading slash, delta recognizes them as the same file pair, prints only a single file header, and preserves the leading slash.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2478.rs",
+        "dest": "tests/bench_eval_delta_pr2478.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2478"]
+      }
+    },
+    {
+      "id": "delta_pr2484",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2484 (merged 2026-12-28)",
+      "prompt": "Inside a unified diff hunk (`diff -u` or `diff -ru`), an added line whose content starts with `++ ` appears in the raw diff as `+++ added line`.\n\nCurrently delta misclassifies that added hunk line as a new `+++ ` file header, corrupting the hunk rendering and emitting a bogus file header.\n\nFix delta so that `+++ ` lines appearing inside unified diff hunks are rendered as normal added lines (`++ ...`) rather than file headers, while keeping genuine `---`/`+++` unified diff headers working properly (including concatenated diffs).",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2484.rs",
+        "dest": "tests/bench_eval_delta_pr2484.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2484"]
+      }
+    },
+    {
+      "id": "delta_pr2475",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2475 (merged 2026-12-29)",
+      "prompt": "`git blame` can emit ANSI colors on only a subset of lines (for example with `blame.coloring=highlightRecent`, where older commits remain uncolored while recent commits have ANSI escape codes).\n\nCurrently delta panics/crashes when given `git blame` input that mixes ANSI-colored and uncolored lines.\n\nFix delta so mixed colored and uncolored `git blame` output does not crash: preserve git's existing colors on lines git colored, and apply delta's normal blame palette coloring to the uncolored lines.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2475.rs",
+        "dest": "tests/bench_eval_delta_pr2475.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2475"]
+      }
+    },
+    {
+      "id": "delta_pr2510",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2510 (merged 2026-12-29)",
+      "prompt": "`git blame -f` (and `git blame` on a renamed file) prints the file path between the commit hash and the `(<author> <date> <line>)` metadata. When that file path contains parentheses — such as Next.js route groups like `src/(auth)/page.tsx` — delta fails to parse the blame line and passes it through unstyled.\n\nFix delta's blame line parser so paths containing parentheses (including when the author name also contains parentheses like `Kangwook Lee (이강욱)`) are parsed and formatted properly.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2510.rs",
+        "dest": "tests/bench_eval_delta_pr2510.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2510"]
+      }
+    },
+    {
+      "id": "delta_pr2458",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #2458 (merged 2026-12-29)",
+      "prompt": "When a user's git config defines a custom style key inside `[delta]` and references it from another delta style option — for example:\n\n```ini\n[delta]\n    my-red-style = red\n    minus-style = my-red-style\n```\n\ndelta incorrectly aborts with a false style-reference cycle error instead of resolving `minus-style` to `red`.\n\nFix style reference resolution so referencing a custom style defined in `[delta]` resolves cleanly without falsely reporting a cycle (while still catching genuine cycles).",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_pr2458.rs",
+        "dest": "tests/bench_eval_delta_pr2458.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_pr2458"]
+      }
+    },
+    {
+      "id": "delta_issue2288",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #2288 (open as of 2026-12-29)",
+      "prompt": "In `git log -p` output, after a commit whose only change is a file's mode (`old mode 100644` / `new mode 100755`, with no `---`/`+++` or hunk lines), delta correctly prints the mode-only header under that commit, but then ALSO draws a spurious duplicate header for that same file at the start of the NEXT commit's first file.\n\nFor example, when `commit make a.sh executable` only changes the mode of `a.sh` and the following commit is `commit add b.txt` (which does not touch `a.sh` at all), delta renders an extraneous `a.sh` header row under `commit add b.txt` right before `added: b.txt`.\n\nFix delta so that once a mode-only file's header has been emitted, it is not drawn a second time under the subsequent commit or file.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "delta/delta_issue2288.rs",
+        "dest": "tests/bench_eval_delta_issue2288.rs",
+        "command": ["cargo", "test", "--test", "bench_eval_delta_issue2288"]
+      }
+    }
+  ]
+}

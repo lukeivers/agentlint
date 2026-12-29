@@ -1,0 +1,202 @@
+{
+  "repo": "modelcontextprotocol/typescript-sdk",
+  "base_commit": "2339173",
+  "tasks": [
+    {
+      "id": "ts_pr3350",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3350 (merged 2026-12-17)",
+      "verify_filter": "@modelcontextprotocol/server",
+      "agentlint_only": "packages/server",
+      "prompt": "In the Streamable HTTP server transport (`WebStandardStreamableHTTPServerTransport`), if a session closes while an incoming POST request is waiting on an asynchronous `scopeChallenge` callback (either one that resolves to allow or one that requests additional scopes), the transport still dispatches the request or returns 403 for a closed session instead of rejecting it.\n\nFix the server transport so that if the session has closed before dispatch, the POST request receives an HTTP 404 (`Session not found`) response and the tool/request handler is not invoked.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3350.test.ts",
+        "dest": "packages/server/test/server/bench_eval_ts_pr3350.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/server", "exec", "vitest", "run", "test/server/bench_eval_ts_pr3350.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3365",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3365 (merged 2026-12-17)",
+      "verify_filter": "@modelcontextprotocol/server",
+      "agentlint_only": "packages/server",
+      "prompt": "In `WebStandardStreamableHTTPServerTransport`, stream IDs passed to an `EventStore` (such as the GET SSE stream ID `\"_GET_stream\"` or request stream IDs) are currently reused across different sessions. When multiple sessions share a single `EventStore`, one session's stream IDs collide with another session's events.\n\nFix the server transport so that stream IDs passed to an `EventStore` are scoped uniquely per session (preventing cross-session event collisions while preserving resumability via `Last-Event-ID`).",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3365.test.ts",
+        "dest": "packages/server/test/server/bench_eval_ts_pr3365.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/server", "exec", "vitest", "run", "test/server/bench_eval_ts_pr3365.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3367",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3367 (merged 2026-12-17)",
+      "verify_filter": "@modelcontextprotocol/server",
+      "agentlint_only": "packages/server",
+      "prompt": "`bearerAuthChallengeResponse` fails to construct its challenge response with the current global `Response` constructor when `globalThis.Response` has been replaced or stubbed (for example in runtimes or test harnesses that override `globalThis.Response`), instead returning an instance of a cached or mismatched `Response` constructor.\n\nFix `bearerAuthChallengeResponse` so all error challenge responses (400, 401, 403, 500) are built using the current global `Response` constructor with `application/json` content-type.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3367.test.ts",
+        "dest": "packages/server/test/server/bench_eval_ts_pr3367.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/server", "exec", "vitest", "run", "test/server/bench_eval_ts_pr3367.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3368",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3368 (merged 2026-12-17)",
+      "verify_filter": "@modelcontextprotocol/client",
+      "agentlint_only": "packages/client",
+      "prompt": "When the MCP client applies schema defaults during elicitation (`applyDefaults` / elicitation default application), nested object defaults can be applied through inherited prototype properties or miss own-property boundaries instead of strictly checking own fields on the elicitation content object.\n\nFix client elicitation default application so nested defaults are applied safely and strictly to own properties of the content object without prototype leakage.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3368.test.ts",
+        "dest": "packages/client/test/client/bench_eval_ts_pr3368.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/client", "exec", "vitest", "run", "test/client/bench_eval_ts_pr3368.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3369",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3369 (merged 2026-12-17)",
+      "verify_filter": "@modelcontextprotocol/client",
+      "agentlint_only": "packages/client",
+      "prompt": "OAuth metadata discovery functions in the client (`discoverAuthorizationServerMetadata`, `discoverOAuthMetadata`, `discoverOAuthProtectedResourceMetadata`) can return objects with non-plain prototypes or retain non-plain schema parsing artifacts depending on the Zod 4 minor version.\n\nFix OAuth metadata discovery in the client so the returned metadata objects are always plain JavaScript objects (`Object.getPrototypeOf(meta) === Object.prototype`) preserving all parsed fields cleanly.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3369.test.ts",
+        "dest": "packages/client/test/client/bench_eval_ts_pr3369.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/client", "exec", "vitest", "run", "test/client/bench_eval_ts_pr3369.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3383",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3383 (merged 2026-12-23)",
+      "verify_filter": "@modelcontextprotocol/core-internal",
+      "agentlint_only": "packages/core-internal",
+      "prompt": "`UriTemplate.match()` fails to extract every variable in comma-separated multi-variable URI template expressions such as `{a,b,c}`, `/users/{id,format}`, `{a,b}/{c}`, `{a,b}{?q}`, `{a,b},{c*}`, `{+a,b}`, or `{a*,b}`.\n\nFix `UriTemplate.match()` so multi-variable expressions extract all matched variables accurately (including empty trailing/middle values like `x,` -> `{a:'x', b:''}` and `x,,z` -> `{a:'x', b:'', c:'z'}`, rejecting invalid patterns like `,y` or too many values `x,y,z` for `{a,b}`, and preserving comma-containing percent-encoded single values).",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3383.test.ts",
+        "dest": "packages/core-internal/test/shared/bench_eval_ts_pr3383.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/core-internal", "exec", "vitest", "run", "test/shared/bench_eval_ts_pr3383.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3352",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3352 (merged 2026-12-17)",
+      "verify_filter": "@modelcontextprotocol/core-internal",
+      "agentlint_only": "packages/core-internal",
+      "prompt": "In `Protocol`, when a request specifies an asynchronous `onprogress` callback that returns a rejected Promise, the rejection becomes an unhandled promise rejection instead of being reported through `protocol.onerror` (with the original rejection as `error.cause`), while the underlying request itself should still resolve normally.\n\nFix `Protocol` progress notification handling so rejections from async `onprogress` callbacks are caught and forwarded to `protocol.onerror` with the rejection preserved as `cause`.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3352.test.ts",
+        "dest": "packages/core-internal/test/shared/bench_eval_ts_pr3352.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/core-internal", "exec", "vitest", "run", "test/shared/bench_eval_ts_pr3352.test.ts"]
+      }
+    },
+    {
+      "id": "ts_pr3384",
+      "track": "track1_post_cutoff_pr",
+      "upstream_ref": "PR #3384 (merged 2026-12-22)",
+      "verify_filter": "@modelcontextprotocol/core-internal",
+      "agentlint_only": "packages/core-internal",
+      "prompt": "The Ajv JSON Schema validator provider compiles schemas into an internal Ajv cache and never releases schemas that are no longer needed (or handles schemas with/without `$id` in a way that causes unbounded memory retention when tools/schemas are repeatedly created and validated).\n\nFix the Ajv validator provider so compiled validators do not leak or pin schemas permanently inside Ajv's internal schema registry, while preserving validation behavior for schemas both with and without `$id`.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_pr3384.test.ts",
+        "dest": "packages/core-internal/test/validators/bench_eval_ts_pr3384.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/core-internal", "exec", "vitest", "run", "test/validators/bench_eval_ts_pr3384.test.ts"]
+      }
+    },
+    {
+      "id": "ts_issue3450",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #3450 (open as of 2026-12-29)",
+      "verify_filter": "@modelcontextprotocol/server",
+      "agentlint_only": "packages/server",
+      "prompt": "In server bearer token verification (`verifyBearerToken`), required scopes are currently checked BEFORE checking whether the token has expired (`expiresAt`). As a result, a bearer token that is BOTH expired and missing a required scope fails with `403 insufficient_scope` instead of `401 invalid_token`.\n\nThis causes HTTP clients to trigger step-up authorization instead of refreshing the expired token. Per the authorization spec, expired or invalid tokens MUST receive `401 invalid_token` before scope checks are evaluated.\n\nFix `verifyBearerToken` so token expiration is validated before `requiredScopes`, returning `OAuthErrorCode.InvalidToken` (401) for an expired token even if it also lacks required scopes.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_issue3450.test.ts",
+        "dest": "packages/server/test/server/bench_eval_ts_issue3450.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/server", "exec", "vitest", "run", "test/server/bench_eval_ts_issue3450.test.ts"]
+      }
+    },
+    {
+      "id": "ts_issue3441",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #3441 (open as of 2026-12-29)",
+      "verify_filter": "@modelcontextprotocol/server",
+      "agentlint_only": "packages/server",
+      "prompt": "In server bearer token verification (`verifyBearerToken`), `expiresAt` rejects missing values and `NaN`, but accepts `Infinity` (and `-Infinity` behaves inconsistently) because the check relies on `typeof expiresAt === 'number'` and `Number.isNaN` rather than checking finiteness.\n\nA verifier returning `expiresAt: Infinity` therefore produces a token that is accepted as never expiring instead of being rejected with `OAuthErrorCode.InvalidToken`.\n\nFix bearer token expiration validation so non-finite `expiresAt` values (`Infinity`, `-Infinity`, `NaN`) are all rejected as `invalid_token`.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_issue3441.test.ts",
+        "dest": "packages/server/test/server/bench_eval_ts_issue3441.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/server", "exec", "vitest", "run", "test/server/bench_eval_ts_issue3441.test.ts"]
+      }
+    },
+    {
+      "id": "ts_issue3449",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #3449 (open as of 2026-12-29)",
+      "verify_filter": "@modelcontextprotocol/node",
+      "agentlint_only": "packages/middleware",
+      "prompt": "In the Node HTTP middleware adapter (`toNodeHandler` / `toWebRequest`), when an incoming HTTP/1.1 request uses an absolute-form request target (e.g., `req.url = 'http://localhost:3000/mcp'` instead of `'/mcp'`), `toWebRequest` unconditionally prepends the `Host` header scheme+host onto `req.url`, producing an invalid URL like `'http://localhost:3000http://localhost:3000/mcp'` and throwing a `TypeError` (which results in HTTP 500).\n\nFix `toWebRequest` / `toNodeHandler` so absolute-form request targets (`http://...` or `https://...`) are parsed directly as the request URL without duplicating the scheme and host.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_issue3449.test.ts",
+        "dest": "packages/middleware/node/test/bench_eval_ts_issue3449.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/node", "exec", "vitest", "run", "test/bench_eval_ts_issue3449.test.ts"]
+      }
+    },
+    {
+      "id": "ts_issue3444",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #3444 (open as of 2026-12-29)",
+      "verify_filter": "@modelcontextprotocol/core-internal",
+      "agentlint_only": "packages/core-internal",
+      "prompt": "There are two edge-case bugs in `Mcp-Param-*` header codec and validation:\n1. The Base64 sentinel check (`'=?base64?'` prefix of length 9 and `'?='` suffix of length 2) uses `startsWith` and `endsWith` without verifying `value.length >= 11`. Consequently, the 10-character plain ASCII string `'=?base64?='` has an overlapping prefix/suffix on the `'?'` character, causing `decodeMcpParamValue('=?base64?=')` to erroneously return `''` instead of `'=?base64?='` (the real empty-string Base64 sentinel is 11 chars: `'=?base64??='`), and breaking round-trip encode/decode.\n2. Path lookup over tool argument objects traverses `(node as Record<string, unknown>)[key]` without guarding `Array.isArray(node)` or `Object.hasOwn(node, key)`, so an omitted optional argument named e.g. `toString` or `constructor` resolves to `Object.prototype` properties.\n\nFix both bugs so `'=?base64?='` is treated as plain text (requiring `length >= prefix.length + suffix.length` for Base64 sentinel detection) and argument path lookup only reads own properties of non-array objects.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_issue3444.test.ts",
+        "dest": "packages/core-internal/test/shared/bench_eval_ts_issue3444.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/core-internal", "exec", "vitest", "run", "test/shared/bench_eval_ts_issue3444.test.ts"]
+      }
+    },
+    {
+      "id": "ts_issue3451",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #3451 (open as of 2026-12-29)",
+      "verify_filter": "@modelcontextprotocol/client",
+      "agentlint_only": "packages/client",
+      "prompt": "`createPrivateKeyJwtAuth` declares that `privateKey` accepts a `Uint8Array` containing PKCS#8 DER key bytes (such as the output of `crypto.subtle.exportKey('pkcs8', privateKey)`), but passing PKCS#8 DER bytes as a `Uint8Array` for asymmetric algorithms (e.g., `ES256`) fails at signing time with an error expecting a PKCS#8 PEM string instead of importing the DER bytes.\n\nFix `createPrivateKeyJwtAuth` so passing raw PKCS#8 DER bytes as a `Uint8Array` works properly when signing client assertions for asymmetric algorithms (while keeping PEM strings and HMAC byte secrets working).",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_issue3451.test.ts",
+        "dest": "packages/client/test/client/bench_eval_ts_issue3451.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/client", "exec", "vitest", "run", "test/client/bench_eval_ts_issue3451.test.ts"]
+      }
+    },
+    {
+      "id": "ts_issue3453",
+      "track": "track2_live_open_issue",
+      "upstream_ref": "Open Issue #3453 (open as of 2026-12-29)",
+      "verify_filter": "@modelcontextprotocol/server",
+      "agentlint_only": "packages/server",
+      "prompt": "When a client invokes `tasks/update` with a non-object `inputResponses` value (such as `null`, a string, an array, or a number), the server currently answers with a success response instead of rejecting the request with JSON-RPC `-32602` (Invalid params), even though `inputResponses` must be a plain object.\n\nFix `tasks/update` / `inputResponses` validation so passing `null`, a primitive, or an array for `inputResponses` returns JSON-RPC error code `-32602`.",
+      "heldout": {
+        "kind": "copy_file",
+        "source": "ts_sdk/ts_issue3453.test.ts",
+        "dest": "packages/server/test/ext/tasks/bench_eval_ts_issue3453.test.ts",
+        "command": ["pnpm", "--filter", "@modelcontextprotocol/server", "exec", "vitest", "run", "test/ext/tasks/bench_eval_ts_issue3453.test.ts"]
+      }
+    }
+  ]
+}
