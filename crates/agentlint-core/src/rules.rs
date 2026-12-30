@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 pub const RULE_PARSE_ERROR: &str = "core/parse-error";
 pub const RULE_MODULE_MONOLITH: &str = "core/module-token-monolith";
+pub const RULE_FRAGMENTED_MICRO_MODULE: &str = "core/fragmented-micro-module";
 pub const RULE_CONTEXT_CONE: &str = "core/context-cone-bloat";
 pub const RULE_GOD_HUB_FAN_IN: &str = "core/god-hub-fan-in";
 pub const RULE_GREP_HOSTILE_REEXPORT: &str = "core/grep-hostile-reexport";
@@ -29,8 +30,16 @@ pub fn core_rule_metas() -> Vec<RuleMeta> {
             language: "core".into(),
             pillar: Pillar::Cognition,
             default_severity: Severity::Warning,
-            summary: "Production module exceeds agent-friendly token or line budget.".into(),
-            why_agents_care: "Giant files exceed single-read windows, trigger lost-in-the-middle attention decay, and cause search/replace edit collisions across parallel agents.".into(),
+            summary: "Production module exceeds agent single-read token or line budget.".into(),
+            why_agents_care: "True mega-monoliths (>20k tokens / >2,000 lines) overflow single-read tool windows, force pagination turns, and cause concurrent edit collisions.".into(),
+        },
+        RuleMeta {
+            id: RULE_FRAGMENTED_MICRO_MODULE.into(),
+            language: "core".into(),
+            pillar: Pillar::Cognition,
+            default_severity: Severity::Info,
+            summary: "Tiny low-reuse internal micro-module fragments cohesive logic across extra files.".into(),
+            why_agents_care: "Over-fragmenting code into tiny single- or dual-caller files (or split `impl` shards) can add Read tool hops; reported as advisory Info so existing repos are not forced into churn.".into(),
         },
         RuleMeta {
             id: RULE_CONTEXT_CONE.into(),
@@ -38,7 +47,7 @@ pub fn core_rule_metas() -> Vec<RuleMeta> {
             pillar: Pillar::Cognition,
             default_severity: Severity::Warning,
             summary: "Transitive internal import cone exceeds agent context budget.".into(),
-            why_agents_care: "When editing one file forces an agent to open 15+ files and 45k+ tokens of transitive dependencies, reasoning degrades before coding even starts.".into(),
+            why_agents_care: "When editing one file forces an agent to open 32+ files and 80k+ tokens of transitive dependencies, reasoning degrades before coding even starts.".into(),
         },
         RuleMeta {
             id: RULE_GOD_HUB_FAN_IN.into(),
@@ -131,7 +140,7 @@ pub fn run_core_rules(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                     file.prod_tokens, file.prod_lines, file.total_lines, t.max_prod_tokens, t.max_prod_lines
                 ),
                 why_agents_care: "Oversized files exceed single-read context windows, induce lost-in-the-middle errors, and cause patch collisions when agents edit concurrently.".into(),
-                remediation: "Split along vertical domain/responsibility boundaries into cohesive sibling modules (~2,000-5,000 prod tokens each) with explicit imports (avoid `pub use *` barrels).".into(),
+                remediation: "Split along vertical domain/responsibility boundaries into cohesive sibling modules (~3,000-12,000 prod tokens each) with explicit imports (avoid `pub use *` barrels).".into(),
                 evidence: Some(format!("prod_tokens={}, prod_lines={}, total_lines={}", file.prod_tokens, file.prod_lines, file.total_lines)),
             });
         } else if file.prod_tokens > t.warn_prod_tokens {
@@ -151,6 +160,126 @@ pub fn run_core_rules(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                 remediation: "Consider extracting cohesive sub-responsibilities before adding new logic to this file.".into(),
                 evidence: Some(format!("prod_tokens={}, warn_threshold={}", file.prod_tokens, t.warn_prod_tokens)),
             });
+        }
+
+        // 1b. Fragmented micro-module (lower bound of two-sided agent context physics):
+        //     Flags tiny low-reuse internal helpers (< min_prod_tokens, < 120 prod lines) that
+        //     are either imported by only 1-2 same-package files OR are split inherent `impl`
+        //     shards for a type defined in another file — exempting entrypoints, library roots,
+        //     public package.json `exports` targets, high-fan-in shared contracts, pure explicit
+        //     barrels, pure Rust `mod.rs` directory indices, and SQL migrations.
+        let is_pure_mod_index = file.rel_path.ends_with("/mod.rs")
+            && file.functions.is_empty()
+            && file.structs.is_empty()
+            && file.enums.is_empty()
+            && file.traits.is_empty()
+            && file.impls.is_empty();
+        if t.min_prod_tokens > 0
+            && file.language != "sql"
+            && file.package.is_some()
+            && !file.is_entrypoint
+            && !file.is_lib_root
+            && !is_pure_mod_index
+            && !ctx.graph.pure_explicit_barrels.contains(&file.rel_path)
+            && !ctx.graph.package_exported_files.contains(&file.rel_path)
+            && file.prod_tokens > 0
+            && file.prod_tokens < t.min_prod_tokens
+            && file.prod_lines < 120
+        {
+            let file_importers = ctx
+                .graph
+                .importers
+                .get(&file.rel_path)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+
+            if !file_importers.is_empty() && file_importers.len() <= 2 {
+                let all_same_pkg = file_importers.iter().all(|imp_path| {
+                    ctx.graph
+                        .file_by_path
+                        .get(imp_path)
+                        .is_some_and(|&idx| ctx.graph.files[idx].package == file.package)
+                });
+                let fits_in_importer = file_importers.iter().any(|imp_path| {
+                    ctx.graph.file_by_path.get(imp_path).is_some_and(|&idx| {
+                        ctx.graph.files[idx].prod_tokens.saturating_add(file.prod_tokens)
+                            <= t.max_prod_tokens
+                    })
+                });
+                if all_same_pkg && fits_in_importer {
+                    let targets = file_importers.join("`, `");
+                    out.push(Diagnostic {
+                        rule_id: RULE_FRAGMENTED_MICRO_MODULE.into(),
+                        language: file.language.clone(),
+                        pillar: Pillar::Cognition,
+                        severity: Severity::Info,
+                        file: file.rel_path.clone(),
+                        line: 1,
+                        symbol: None,
+                        message: format!(
+                            "Micro-module (~{} prod tokens, {} prod lines) is only imported by {} same-package file(s) (`{targets}`).",
+                            file.prod_tokens,
+                            file.prod_lines,
+                            file_importers.len()
+                        ),
+                        why_agents_care: "Tiny single/dual-caller files force extra Read tool hops and prompt-cache re-sends without reducing blast radius.".into(),
+                        remediation: format!(
+                            "Inline/co-locate into `{targets}` to keep related logic readable in a single tool call."
+                        ),
+                        evidence: Some(format!(
+                            "prod_tokens={}, prod_lines={}, fan_in={}, importers={}",
+                            file.prod_tokens,
+                            file.prod_lines,
+                            file_importers.len(),
+                            file_importers.join(",")
+                        )),
+                    });
+                }
+            } else if file_importers.is_empty() {
+                // Case B: tiny split inherent `impl` shard (e.g. `impl StateMachine<'_>` living in
+                // a 50-line sibling file while `struct StateMachine` lives in another file).
+                let local_types: HashSet<&str> = file
+                    .structs
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .chain(file.enums.iter().map(|e| e.name.as_str()))
+                    .collect();
+                let foreign_inherent_target = file
+                    .impls
+                    .iter()
+                    .find(|imp| {
+                        !imp.in_test
+                            && imp.trait_name.is_none()
+                            && !local_types.contains(imp.target_type.as_str())
+                            && ctx
+                                .graph
+                                .is_workspace_nominal_type(&file.language, &imp.target_type)
+                    })
+                    .map(|imp| imp.target_type.as_str());
+                if let Some(target_ty) = foreign_inherent_target {
+                    out.push(Diagnostic {
+                        rule_id: RULE_FRAGMENTED_MICRO_MODULE.into(),
+                        language: file.language.clone(),
+                        pillar: Pillar::Cognition,
+                        severity: Severity::Info,
+                        file: file.rel_path.clone(),
+                        line: 1,
+                        symbol: Some(target_ty.to_string()),
+                        message: format!(
+                            "Micro-module (~{} prod tokens, {} prod lines) is a split inherent `impl {target_ty}` shard separated from its owning module.",
+                            file.prod_tokens, file.prod_lines
+                        ),
+                        why_agents_care: "Splitting inherent `impl` methods of a workspace type into tiny sibling files hides methods from single-file reads and forces extra grep/read hops.".into(),
+                        remediation: format!(
+                            "Merge this tiny `impl {target_ty}` shard into its sibling domain handler or owning `{target_ty}` module."
+                        ),
+                        evidence: Some(format!(
+                            "prod_tokens={}, prod_lines={}, split_impl_target={target_ty}",
+                            file.prod_tokens, file.prod_lines
+                        )),
+                    });
+                }
+            }
         }
 
         // 2. Context cone budget (report root-cause hubs cleanly instead of spamming every downstream leaf):
@@ -208,7 +337,7 @@ pub fn run_core_rules(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                     cone.reachable_files, cone.total_prod_tokens, cone.max_depth
                 ),
                 why_agents_care: "Large transitive cones force agents to chase many files and exhaust attention budget before making a local change.".into(),
-                remediation: "Break this bottleneck hub: sever cycles, separate lightweight shared types from heavy implementations, and eliminate wildcard barrel re-exports (avoid carving tiny helper files out of cohesive <6k-token modules).".into(),
+                remediation: "Break this bottleneck hub: sever cycles, separate lightweight shared types from heavy implementations, and eliminate wildcard barrel re-exports (avoid carving tiny helper files out of cohesive <14k-token modules).".into(),
                 evidence: Some(format!("deepest_chain={}", cone.sample_chain.join(" -> "))),
             });
         }

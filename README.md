@@ -54,14 +54,23 @@ Measured on Apple Silicon (release build `0.1.0`, cold run across full workspace
 
 ---
 
-## Empirical Agent Benchmark (128 Blinded Trials)
+## Empirical Agent Benchmark (324 Blinded Runs Across 4 Repos & 3 Models)
 
-To test whether agent-native linting actually helps — and whether mainstream strict human linters help or hurt — we ran a **blinded, 4-arm paired controlled experiment** (128 trials across [`modelcontextprotocol/typescript-sdk`](https://github.com/modelcontextprotocol/typescript-sdk) and [`dandavison/delta`](https://github.com/dandavison/delta), using Claude Opus 5.6 and Codex CLI; full harness and protocols in [`benchmarks/`](benchmarks/README.md)):
+To test whether agent-native linting actually helps — and whether mainstream strict human linters help or hurt — we ran **three blinded controlled studies** totaling **324 agent runs** across Claude Opus 5.6, Claude Sonnet 4.6, and Codex CLI (full harnesses, tasks, starter repos, and held-out/exploit oracles in [`benchmarks/`](benchmarks/README.md)):
 
-- **Strict human linters (Arm C vs Baseline A, `n = 32` matched pairs):** **+19.5% tokens** (`p = 0.0004`), **+12.7% API cost** (`p = 0.0002`), **+21.5% wall time** (`p = 0.0005`), zero accuracy gain (`30/32` vs `31/32`), and the only silent invariant regression in the study.
-- **`agentlint` Full vs Strict Human Linter (Arm B2 vs Arm C, `n = 32`):** **−9.7% tokens** (`p = 0.0199`), **−8.6% API cost** (`p = 0.0024`), **−15.0% wall time** (`p = 0.0065`), **0 vs 1** silent invariant regressions (on `typescript-sdk`: **−18.8% tokens, −11.1% cost, −40.8% time, `p < 0.0001`**).
-- **`agentlint` verify-gate overhead (Arm B2 vs Arm B1, `n = 32`):** **−0.3% tokens (`p = 0.98`), −0.2% cost (`p = 0.96`)** — zero gate tax.
-- **`agentlint` Geometry vs Baseline A:** **−16.6% to −17.6% faster** on `typescript-sdk` across both models (`p ≤ 0.0034`) and **−12.6% faster** on Codex across both repos (`p < 0.0001`), while revealing that micro-splitting moderate 4–6k-token cohesive files to chase a low transitive file cap adds navigation hops for Claude — directly driving our tuned `32 files / 80k tokens` and multi-caller hub (`domain_fan_in >= 2`) defaults.
+1. **Strict Human Linters vs Baseline (128 OSS trials on `typescript-sdk` + `delta`, `n = 32` matched pairs):**
+   - **Arm C (Strict Human Linter) vs Arm A (Baseline):** **+19.5% tokens** (`p = 0.0004`), **+12.7% API cost** (`p = 0.0002`), **+21.5% wall time** (`p = 0.0005`), zero accuracy gain (`30/32` vs `31/32`), and the only silent invariant regression in the 128-trial study.
+   - **Verify-gate tax (`B2` vs `B1`, `n = 32`):** **−0.3% tokens (`p = 0.98`), −0.2% cost (`p = 0.96`)** — zero overhead.
+2. **Post-Cutoff TypeScript Monorepo (`typescript-sdk` v2, 64 matched trials with calibrated v0.2 defaults, Opus + Codex):**
+   - Removing 62 `export *` wildcard barrels, fixing 86 swallowed catches, and keeping cohesive single-read modules (`<20k` tokens) intact (`274 → 250` prod files) beat **both** Baseline Arm A and Strict Human Linter Arm C across both models:
+   - **`agentlint` Geometry (`B1`) vs Baseline (`A`):** **−8.5% tokens**, **−2.8% wall time**, identical `15/16` held-out pass (Codex: **−14.5% tokens, −7.4% cost**; Claude: **−4.5% tokens**).
+   - **`agentlint` Full (`B2`) vs Baseline (`A`):** **−6.1% tokens**, **−1.0% cost**, **−10.4% wall time** (Codex: **−13.6% tokens, −6.4% cost, −7.5% time**; Claude: **−1.1% tokens, −12.8% time**).
+   - **`agentlint` Full (`B2`) vs Strict Human Linter (`C`):** **−25.5% tokens (`p = 0.0027`)**, **−13.4% cost (`p = 0.0076`)**, **−36.4% wall time (`p < 0.0001`)**.
+   - *(Control discovery on 7-year-old `dandavison/delta`: transcripts revealed Claude calling memorized upstream paths like `cat src/handlers/diff_header_diff.rs` on Turn 1 before running `ls` — showing why retroactively reshuffling famous pretraining-memorized repos fights model priors, and why `core/fragmented-micro-module` defaults to advisory `Info`.)*
+3. **Unmemorized Multi-Session Agent Evolution ([`benchmarks/evolution/`](benchmarks/evolution/), 132 stateless sessions across novel `ledgerforge` [Rust] + `vaultboard` [TS + Postgres SQL]):**
+   - On realistic un-spoon-fed product tickets (66 stateless sessions across Claude Sonnet + Codex, identical `ARCHITECTURE.md` across Arms A, C, B), **`agentlint` (Arm B) beat BOTH Baseline Arm A and Strict Human Linter Arm C on every metric simultaneously**:
+     - **Zero invariant drift (`0E / 0W` across 4/4 chains)** vs **missed `#![forbid(unsafe_code)]` header on newly created `risk.rs`** in both Arm A and Arm C Codex.
+     - **−5.7% API cost vs A** (`$4.38` vs `$4.65`, **−4.8% vs C**), **−5.9% wall time vs A** (`1,418s` vs `1,508s`, **−4.4% vs C**), **−0.1% tokens vs A** (**−6.6% vs C**), and fewest tool calls (`139` vs `140` / `150`). On Claude Sonnet `vaultboard`: **−24.6% tokens, −14.7% cost, −45.5% time, −47.1% tool calls vs Arm A** (`6/6` evals).
 
 ---
 
@@ -111,7 +120,7 @@ agentlint check . --select "rust/*" --ignore "rust/hostile-rustfmt-config"
 # 6. Generate a starter agentlint.toml tailored to detected workspace packages
 agentlint init . --write
 
-# 7. Inspect all 57 registered rules or explain any specific rule
+# 7. Inspect all 58 registered rules or explain any specific rule
 agentlint rules
 agentlint explain rust/wildcard-match-workspace-enum
 ```
@@ -147,9 +156,10 @@ Turn prose rules in `AGENTS.md` / `CLAUDE.md` into deterministic, zero-code chec
 exclude = ["target/**", ".git/**", "**/node_modules/**", ".lake/**", "**/.lake/**", "**/dist/**", "**/build/**"]
 
 [thresholds]
-warn_prod_tokens = 7500
-max_prod_tokens = 10000
-max_prod_lines = 800
+min_prod_tokens = 900
+warn_prod_tokens = 14000
+max_prod_tokens = 20000
+max_prod_lines = 2000
 max_context_cone_files = 32
 max_context_cone_tokens = 80000
 max_fan_in = 16
@@ -208,15 +218,16 @@ See [`examples/`](examples/) for complete starter configs for human-to-agent mig
 
 ---
 
-## Rule Catalog (57 Built-In Rules)
+## Rule Catalog (58 Built-In Rules)
 
 Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-readable metadata.
 
-### Core (10 Language-Agnostic Rules)
+### Core (11 Language-Agnostic Rules)
 | Rule ID | Pillar | Default | What it catches |
 | :--- | :--- | :--- | :--- |
 | `core/parse-error` | Invariant | `error` | Syntax error, invalid UTF-8, or oversized file exceeding `max_file_bytes` (fails closed). |
-| `core/module-token-monolith` | Cognition | `warning` / `error` | Production file exceeds agent single-read token or line budget (excludes inline tests). |
+| `core/module-token-monolith` | Cognition | `warning` / `error` | Production file exceeds agent single-read ceiling (`>20k` tokens or `>2,000` lines, excluding inline tests). |
+| `core/fragmented-micro-module` | Cognition | `info` | Advisory check for tiny low-reuse internal micro-modules (`<900` tokens, `1-2` same-package importers) or split inherent `impl` shards (non-blocking by default to avoid churn on existing repos). |
 | `core/context-cone-bloat` | Cognition | `warning` | Root-cause hub whose transitive internal import cone exceeds file/token budget. |
 | `core/god-hub-fan-in` | Cognition | `info` | Non-contract implementation module imported directly by too many files. |
 | `core/grep-hostile-reexport` | Cognition | `warning` | Wildcard barrel re-export (`pub use x::*`, `export *`) obscuring canonical symbol locations. |

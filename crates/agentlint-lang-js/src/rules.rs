@@ -168,32 +168,48 @@ pub fn is_noop_catch_handler(arg: &Argument<'_>) -> bool {
 }
 
 /// Lexical scope stack tracking whether an identifier binding is provably a static SQL fragment
-/// or static bind-placeholder generator (`true`), versus a parameter/dynamic/reassigned binding (`false`).
+/// or static bind-placeholder generator (`true`), versus a parameter/dynamic/reassigned binding (`false`),
+/// plus `safe_arrays` tracking `const conditions = ['...']` arrays pushed only with static SQL clauses.
 #[derive(Default)]
 pub struct SqlConstEnv {
     scopes: Vec<HashMap<String, bool>>,
+    array_scopes: Vec<HashMap<String, bool>>,
 }
 
 impl SqlConstEnv {
     pub fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
+            array_scopes: vec![HashMap::new()],
         }
     }
 
     pub fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.array_scopes.push(HashMap::new());
     }
 
     pub fn pop_scope(&mut self) {
         if self.scopes.len() > 1 {
             self.scopes.pop();
         }
+        if self.array_scopes.len() > 1 {
+            self.array_scopes.pop();
+        }
     }
 
     pub fn define(&mut self, name: &str, is_static_safe: bool) {
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name.to_string(), is_static_safe);
+        }
+        if let Some(top) = self.array_scopes.last_mut() {
+            top.insert(name.to_string(), false);
+        }
+    }
+
+    pub fn define_array(&mut self, name: &str, is_safe_array: bool) {
+        if let Some(top) = self.array_scopes.last_mut() {
+            top.insert(name.to_string(), is_safe_array);
         }
     }
 
@@ -202,10 +218,25 @@ impl SqlConstEnv {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(slot) = scope.get_mut(name) {
                 *slot = false;
+                break;
+            }
+        }
+        for scope in self.array_scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                *slot = false;
                 return;
             }
         }
         self.define(name, false);
+    }
+
+    pub fn invalidate_array(&mut self, name: &str) {
+        for scope in self.array_scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                *slot = false;
+                return;
+            }
+        }
     }
 
     pub fn is_binding_safe(&self, name: &str) -> bool {
@@ -215,6 +246,30 @@ impl SqlConstEnv {
             }
         }
         false
+    }
+
+    pub fn is_array_safe(&self, name: &str) -> bool {
+        for scope in self.array_scopes.iter().rev() {
+            if let Some(&safe) = scope.get(name) {
+                return safe;
+            }
+        }
+        false
+    }
+}
+
+fn is_safe_bind_index_expr(expr: &Expression<'_>, env: &SqlConstEnv) -> bool {
+    match expr {
+        Expression::NumericLiteral(_) => true,
+        Expression::ParenthesizedExpression(pe) => is_safe_bind_index_expr(&pe.expression, env),
+        Expression::Identifier(id) => env.is_binding_safe(id.name.as_str()),
+        Expression::StaticMemberExpression(me) => me.property.name.as_str() == "length",
+        Expression::BinaryExpression(be)
+            if matches!(be.operator, BinaryOperator::Addition | BinaryOperator::Subtraction) =>
+        {
+            is_safe_bind_index_expr(&be.left, env) && is_safe_bind_index_expr(&be.right, env)
+        }
+        _ => false,
     }
 }
 
@@ -227,10 +282,18 @@ pub fn is_provably_static_sql_expr(expr: &Expression<'_>, env: &SqlConstEnv) -> 
         Expression::TSAsExpression(ts) => is_provably_static_sql_expr(&ts.expression, env),
         Expression::TSSatisfiesExpression(ts) => is_provably_static_sql_expr(&ts.expression, env),
         Expression::Identifier(id) => env.is_binding_safe(id.name.as_str()),
-        Expression::TemplateLiteral(tl) => tl
-            .expressions
-            .iter()
-            .all(|e| is_provably_static_sql_expr(e, env)),
+        Expression::TemplateLiteral(tl) => tl.expressions.iter().enumerate().all(|(idx, e)| {
+            if is_provably_static_sql_expr(e, env) {
+                return true;
+            }
+            // Allow `$${params.length}` / `$${params.length + 1}` bind parameter indices
+            // strictly when the preceding template quasi ends with `$`.
+            let preceded_by_dollar = tl
+                .quasis
+                .get(idx)
+                .is_some_and(|q| q.value.raw.as_str().ends_with('$'));
+            preceded_by_dollar && is_safe_bind_index_expr(e, env)
+        }),
         Expression::BinaryExpression(be) if matches!(be.operator, BinaryOperator::Addition) => {
             is_provably_static_sql_expr(&be.left, env)
                 && is_provably_static_sql_expr(&be.right, env)
@@ -269,9 +332,10 @@ fn is_safe_placeholder_generator_call(
     }
 }
 
-fn is_safe_placeholder_array_expr(expr: &Expression<'_>, env: &SqlConstEnv) -> bool {
+pub fn is_safe_placeholder_array_expr(expr: &Expression<'_>, env: &SqlConstEnv) -> bool {
     match expr {
         Expression::ParenthesizedExpression(pe) => is_safe_placeholder_array_expr(&pe.expression, env),
+        Expression::Identifier(id) => env.is_array_safe(id.name.as_str()),
         Expression::ArrayExpression(arr) => arr.elements.iter().all(|el| match el {
             oxc_ast::ast::ArrayExpressionElement::SpreadElement(_) => false,
             oxc_ast::ast::ArrayExpressionElement::Elision(_) => true,

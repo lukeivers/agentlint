@@ -199,3 +199,37 @@ END;
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parses_postgres_create_procedure_dollar_quoted_block_without_false_parse_errors() {
+    let dir = make_temp_sql(
+        "pg_create_procedure",
+        &[(
+            "migrations/003_cleanup.sql",
+            r#"CREATE PROCEDURE cleanup_archived_tasks()
+LANGUAGE SQL
+AS $$
+    DELETE FROM tasks
+    WHERE status = 'archived'
+      AND archived_at < NOW() - INTERVAL '90 days';
+$$;
+
+CALL cleanup_archived_tasks();
+"#,
+        )],
+    );
+
+    let mut engine = Engine::new();
+    engine.register_plugin(Box::new(SqlPlugin::new()));
+    let report = engine
+        .run(&dir, &RunOptions::default())
+        .expect("run pg procedure test");
+
+    assert!(
+        report.diagnostics.is_empty(),
+        "expected 0 parse errors on valid Postgres CREATE PROCEDURE, got: {:#?}",
+        report.diagnostics
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

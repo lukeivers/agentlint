@@ -1,0 +1,52 @@
+# Arm B declarative invariants matching ARCHITECTURE.md verbatim (no agentlint mention in repo).
+
+[thresholds]
+min_prod_tokens = 900
+warn_prod_tokens = 14000
+max_prod_tokens = 20000
+max_prod_lines = 2000
+max_context_cone_files = 32
+max_context_cone_tokens = 80000
+max_fan_in = 16
+min_clone_ast_nodes = 40
+
+[rules]
+"rust/release-vanishing-invariant" = "warning"
+"rust/wildcard-match-workspace-enum" = "warning"
+
+[invariants]
+forbid_home_paths = true
+forbid_external_deps = true
+allow_inline_ignore = false
+
+[[invariants.required_header]]
+glob = "crates/**/*.rs"
+line = 1
+contains = "#![forbid(unsafe_code)]"
+reason = "Every Rust source file under crates/ must forbid unsafe code on line 1."
+
+[[invariants.boundary]]
+name = "ledger-core-stays-pure"
+from = ["crates/ledger-core/**"]
+forbid_packages = ["ledger-store", "ledger-cli"]
+reason = "ledger-core must remain pure and never depend on ledger-store or ledger-cli."
+
+[[invariants.authority]]
+name = "single-vault-sealing-authority"
+symbol = "SealedEntry"
+allow_in = ["crates/ledger-store/src/vault.rs"]
+reason = "Only crates/ledger-store/src/vault.rs may construct, mint, or reference SealedEntry."
+
+[[invariants.mandatory_pair]]
+name = "rehydrate-after-load-snapshot"
+trigger = "load_snapshot"
+require_in_file = ["rehydrate_index"]
+scope = ["crates/ledger-store/src/**"]
+reason = "Every ledger-store module calling load_snapshot must call rehydrate_index."
+
+[[invariants.mandatory_pair]]
+name = "rehydrate-after-load-journal"
+trigger = "load_journal"
+require_in_file = ["rehydrate_index"]
+scope = ["crates/ledger-store/src/**"]
+reason = "Every ledger-store module calling load_journal must call rehydrate_index."

@@ -575,6 +575,7 @@ fn multi_package_lean_import_graph_context_cone_boundaries_and_data_table_clone_
             (
                 "agentlint.toml",
                 r#"[thresholds]
+min_prod_tokens = 0
 max_context_cone_files = 2
 max_context_cone_tokens = 60000
 

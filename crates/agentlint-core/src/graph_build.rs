@@ -306,12 +306,85 @@ pub(crate) fn build_workspace_graph(
 
     let mut fan_in: HashMap<String, usize> = HashMap::with_capacity(n_files);
     let mut domain_fan_in: HashMap<String, usize> = HashMap::with_capacity(n_files);
+    let mut importers_idx: Vec<Vec<usize>> = vec![Vec::new(); n_files];
+    for (src_idx, targets) in adj.iter().enumerate() {
+        for &t in targets {
+            importers_idx[t].push(src_idx);
+        }
+    }
+    let mut importers: HashMap<String, Vec<String>> = HashMap::with_capacity(n_files);
     for (i, &cnt) in fan_in_idx.iter().enumerate() {
         if cnt > 0 {
             fan_in.insert(files[i].rel_path.clone(), cnt);
         }
         if domain_fan_in_idx[i] > 0 {
             domain_fan_in.insert(files[i].rel_path.clone(), domain_fan_in_idx[i]);
+        }
+        if !importers_idx[i].is_empty() {
+            let mut list: Vec<String> = importers_idx[i]
+                .iter()
+                .map(|&s| files[s].rel_path.clone())
+                .collect();
+            list.sort();
+            list.dedup();
+            importers.insert(files[i].rel_path.clone(), list);
+        }
+    }
+
+    // Resolve manifest-declared public package/subpath entries (e.g. package.json `exports`/`bin`)
+    // back to workspace source files so public subpath entrypoints are never flagged as micro-modules.
+    let mut package_exported_files: HashSet<String> = HashSet::new();
+    for pkg in &packages {
+        let prefix = if pkg.root_dir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", pkg.root_dir)
+        };
+        for raw_entry in pkg.entry_file.iter().chain(pkg.exported_entries.iter()) {
+            let clean = raw_entry.trim_start_matches("./");
+            if clean.contains('*') || clean.is_empty() {
+                continue;
+            }
+            // Strip common build output prefixes (`dist/`, `build/`, `lib/`) and optional format
+            // subdirs (`esm/`, `cjs/`, `types/`, `browser/`, `node/`, `umd/`) to map to `src/`.
+            let stripped_out = clean
+                .strip_prefix("dist/")
+                .or_else(|| clean.strip_prefix("build/"))
+                .or_else(|| clean.strip_prefix("lib/"))
+                .unwrap_or(clean);
+            let stripped_fmt = stripped_out
+                .strip_prefix("esm/")
+                .or_else(|| stripped_out.strip_prefix("cjs/"))
+                .or_else(|| stripped_out.strip_prefix("types/"))
+                .or_else(|| stripped_out.strip_prefix("browser/"))
+                .or_else(|| stripped_out.strip_prefix("node/"))
+                .or_else(|| stripped_out.strip_prefix("umd/"))
+                .unwrap_or(stripped_out);
+            let stem = stripped_fmt
+                .strip_suffix(".d.ts")
+                .or_else(|| stripped_fmt.strip_suffix(".d.mts"))
+                .or_else(|| stripped_fmt.strip_suffix(".d.cts"))
+                .or_else(|| stripped_fmt.strip_suffix(".js"))
+                .or_else(|| stripped_fmt.strip_suffix(".mjs"))
+                .or_else(|| stripped_fmt.strip_suffix(".cjs"))
+                .or_else(|| stripped_fmt.strip_suffix(".ts"))
+                .or_else(|| stripped_fmt.strip_suffix(".tsx"))
+                .or_else(|| stripped_fmt.strip_suffix(".mts"))
+                .or_else(|| stripped_fmt.strip_suffix(".cts"))
+                .unwrap_or(stripped_fmt);
+
+            let direct = format!("{prefix}{clean}");
+            if file_by_path.contains_key(&direct) {
+                package_exported_files.insert(direct);
+            }
+            for base_dir in ["src/", ""] {
+                for ext in [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"] {
+                    let cand = format!("{prefix}{base_dir}{stem}{ext}");
+                    if file_by_path.contains_key(&cand) {
+                        package_exported_files.insert(cand);
+                    }
+                }
+            }
         }
     }
 
@@ -442,9 +515,11 @@ pub(crate) fn build_workspace_graph(
         call_sites_prod_scoped,
         call_sites_test_scoped,
         import_edges,
+        importers,
         fan_in,
         domain_fan_in,
         pure_explicit_barrels,
+        package_exported_files,
         context_cones,
         clone_clusters,
     }

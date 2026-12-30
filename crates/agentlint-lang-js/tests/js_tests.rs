@@ -422,3 +422,122 @@ fn selective_barrel_reexports_shrink_cones_while_wildcards_and_namespaces_stay_c
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fragmented_micro_module_exempts_package_json_subpath_exports_and_high_fan_in_contracts() {
+    let dir = make_temp_js(
+        "js_fragmented_micro_module",
+        &[
+            (
+                "package.json",
+                r#"{
+  "name": "@acme/sdk",
+  "type": "module",
+  "exports": {
+    ".": "./dist/esm/index.js",
+    "./stdio": {
+      "import": { "types": "./dist/esm/stdio.d.mts", "default": "./dist/esm/stdio.mjs" },
+      "require": { "types": "./dist/cjs/stdio.d.cts", "default": "./dist/cjs/stdio.cjs" }
+    }
+  }
+}"#,
+            ),
+            ("src/index.ts", "export { runStdio } from './stdio.js';\nexport { runApp } from './app.js';\n"),
+            // Public package.json `./stdio` export target: tiny & only 1 internal importer, MUST BE EXEMPT!
+            ("src/stdio.ts", "export function runStdio(): number { return 1; }\n"),
+            // Tiny single-caller internal micro-helper: MUST BE FLAGGED!
+            ("src/tinyHelper.ts", "export function helperOne(x: number): number { return x + 1; }\n"),
+            // Tiny shared contract imported by 3 callers: MUST BE EXEMPT!
+            ("src/sharedContract.ts", "export interface SharedId { readonly id: string; }\n"),
+            (
+                "src/app.ts",
+                "import { helperOne } from './tinyHelper.js';\nimport type { SharedId } from './sharedContract.js';\nexport function runApp(s: SharedId): number { return helperOne(s.id.length); }\n",
+            ),
+            ("src/caller2.ts", "import type { SharedId } from './sharedContract.js';\nexport const c2 = (s: SharedId) => s.id;\n"),
+            ("src/caller3.ts", "import type { SharedId } from './sharedContract.js';\nexport const c3 = (s: SharedId) => s.id;\n"),
+        ],
+    );
+
+    let mut engine = Engine::new();
+    engine.register_plugin(Box::new(JsPlugin::new()));
+    let report = engine.run(&dir, &RunOptions::default()).expect("run");
+
+    let micro_files: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "core/fragmented-micro-module")
+        .map(|d| d.file.as_str())
+        .collect();
+
+    assert!(
+        micro_files.contains(&"src/tinyHelper.ts"),
+        "expected tiny single-caller internal helper to be flagged: {micro_files:?}"
+    );
+    assert!(
+        !micro_files.contains(&"src/stdio.ts"),
+        "package.json exports subpath target must be exempt: {micro_files:?}"
+    );
+    assert!(
+        !micro_files.contains(&"src/sharedContract.ts"),
+        "shared contract with fan_in >= 3 must be exempt: {micro_files:?}"
+    );
+    assert!(
+        !micro_files.contains(&"src/index.ts"),
+        "pure explicit barrel / package root must be exempt: {micro_files:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dynamic_sql_allows_static_condition_arrays_with_bind_indices_and_catches_unsafe_pushes() {
+    let dir = make_temp_js(
+        "js_sql_condition_array",
+        &[
+            ("package.json", r#"{"name": "db-app", "type": "module"}"#),
+            (
+                "src/repo.ts",
+                r#"
+export async function safeSearch(db: { query: (sql: string, params: unknown[]) => Promise<void> }, tenantId: string, status?: string, q?: string) {
+  const params: unknown[] = [tenantId];
+  const conditions = ['tenant_id = $1'];
+  if (status) {
+    params.push(status);
+    conditions.push(`status = $${params.length}`);
+  }
+  if (q) {
+    params.push(`%${q}%`);
+    conditions.push(`title ILIKE $${params.length}`);
+  }
+  await db.query(`SELECT id, title FROM tasks WHERE ${conditions.join(' AND ')} ORDER BY id ASC`, params);
+}
+
+export async function unsafeSearch(db: { query: (sql: string, params: unknown[]) => Promise<void> }, tenantId: string, rawCol: string) {
+  const conditions = ['tenant_id = $1'];
+  conditions.push(`${rawCol} = $2`);
+  await db.query(`SELECT id FROM tasks WHERE ${conditions.join(' AND ')}`, [tenantId, 1]);
+}
+"#,
+            ),
+        ],
+    );
+
+    let mut engine = Engine::new();
+    engine.register_plugin(Box::new(JsPlugin::new()));
+    let report = engine.run(&dir, &RunOptions::default()).expect("run");
+
+    let sql_diags: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "js/dynamic-sql-interpolation")
+        .filter_map(|d| d.evidence.as_deref())
+        .collect();
+
+    assert_eq!(
+        sql_diags,
+        vec!["in_fn=unsafeSearch"],
+        "expected safeSearch clean and unsafeSearch flagged, got: {sql_diags:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

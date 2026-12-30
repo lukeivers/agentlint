@@ -1,0 +1,30 @@
+# Arm B declarative invariants matching ARCHITECTURE.md verbatim.
+
+[workspace]
+exclude = ["dist/**", "node_modules/**", ".git/**", ".verify_*.mjs"]
+
+[thresholds]
+min_prod_tokens = 900
+warn_prod_tokens = 14000
+max_prod_tokens = 20000
+max_prod_lines = 2000
+max_context_cone_files = 32
+max_context_cone_tokens = 80000
+max_fan_in = 16
+min_clone_ast_nodes = 40
+
+[rules]
+"js/unhandled-json-parse" = "warning"
+"js/default-export-grep-hostility" = "warning"
+
+[invariants]
+forbid_home_paths = true
+forbid_external_deps = false
+allow_inline_ignore = false
+
+[[invariants.boundary]]
+name = "domain-layer-stays-pure"
+from = ["packages/domain/**"]
+forbid_packages = ["@vaultboard/db", "@vaultboard/api"]
+forbid_import_prefixes = ["../../db", "../../api", "../db", "../api"]
+reason = "packages/domain must remain pure and never import from packages/db or packages/api."

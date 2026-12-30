@@ -71,6 +71,7 @@ pub fn discover_js_packages(
         external_deps.sort();
 
         let entry_file = extract_package_entry(&doc);
+        let exported_entries = extract_all_exported_entries(&doc);
         let root_dir = wf
             .abs_path
             .parent()
@@ -83,12 +84,44 @@ pub fn discover_js_packages(
             root_dir,
             language: "js".into(),
             entry_file,
+            exported_entries,
             internal_deps,
             external_deps,
         });
     }
 
     Ok(manifests)
+}
+
+fn collect_json_strings(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => {
+            if !s.is_empty() && !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                collect_json_strings(v, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values() {
+                collect_json_strings(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_all_exported_entries(doc: &serde_json::Value) -> Vec<String> {
+    let mut raw = Vec::new();
+    for key in ["exports", "bin", "module", "main", "types"] {
+        if let Some(v) = doc.get(key) {
+            collect_json_strings(v, &mut raw);
+        }
+    }
+    raw
 }
 
 fn extract_package_entry(doc: &serde_json::Value) -> Option<String> {

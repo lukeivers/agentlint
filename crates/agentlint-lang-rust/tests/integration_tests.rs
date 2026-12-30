@@ -749,3 +749,67 @@ fn rust_binary_root_selective_pub_use_and_non_cargo_demo_files_are_scoped_cleanl
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rust_fragmented_micro_module_catches_inline_macro_paths_and_split_inherent_impls() {
+    let dir = make_temp_workspace(
+        "rust_micro_modules",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"microdemo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            (
+                "src/main.rs",
+                "mod features;\nmod handlers;\nmod machine;\nmod utils;\nfn main() { let _ = crate::utils::tiny_inline::fix(); let _ = features::all(); }\n",
+            ),
+            (
+                "src/machine.rs",
+                "pub struct Machine { pub state: u32 }\nimpl Machine { pub fn new() -> Self { Self { state: 0 } } }\n",
+            ),
+            // Pure mod.rs directory index: MUST BE EXEMPT!
+            ("src/handlers/mod.rs", "pub mod split_shard;\n"),
+            // Tiny split inherent `impl Machine` shard: MUST BE FLAGGED (Case B)!
+            (
+                "src/handlers/split_shard.rs",
+                "use crate::machine::Machine;\nimpl Machine { pub fn step(&mut self) { self.state += 1; } }\n",
+            ),
+            // Tiny child feature called inside `vec![...]`: MUST BE FLAGGED via macro path extraction!
+            (
+                "src/features/mod.rs",
+                "pub mod tiny_feat;\npub fn all() -> Vec<u32> { vec![tiny_feat::make()] }\n",
+            ),
+            ("src/features/tiny_feat.rs", "pub fn make() -> u32 { 42 }\n"),
+            // Pure mod.rs directory index + tiny helper called via inline `crate::utils::tiny_inline::fix()`!
+            ("src/utils/mod.rs", "pub mod tiny_inline;\n"),
+            ("src/utils/tiny_inline.rs", "pub fn fix() -> u32 { 7 }\n"),
+        ],
+    );
+
+    let report = run_engine(&dir);
+    let micro_files: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "core/fragmented-micro-module")
+        .map(|d| d.file.as_str())
+        .collect();
+
+    assert!(
+        micro_files.contains(&"src/handlers/split_shard.rs"),
+        "expected split inherent impl shard to be flagged: {micro_files:?}"
+    );
+    assert!(
+        micro_files.contains(&"src/features/tiny_feat.rs"),
+        "expected macro-called child micro-module to be flagged: {micro_files:?}"
+    );
+    assert!(
+        micro_files.contains(&"src/utils/tiny_inline.rs"),
+        "expected inline crate:: path micro-module to be flagged: {micro_files:?}"
+    );
+    assert!(
+        !micro_files.contains(&"src/handlers/mod.rs") && !micro_files.contains(&"src/utils/mod.rs"),
+        "pure mod.rs directory indices must be exempt: {micro_files:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

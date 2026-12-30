@@ -327,14 +327,17 @@ fn extract_sql_file(
                 }
             }
             Err(err) => {
-                // Skip valid PostgreSQL procedural `DO $$ ... $$` anonymous blocks that sqlparser
-                // doesn't yet model, while failing closed on real SQL syntax errors!
+                // Skip valid PostgreSQL procedural `DO $$ ... $$` and `CREATE FUNCTION/PROCEDURE`
+                // blocks that sqlparser doesn't yet model, while failing closed on real SQL syntax errors!
                 let upper = chunk.text.trim_start().to_ascii_uppercase();
                 let is_pg_procedural = upper.starts_with("DO ")
                     || upper.starts_with("DO$")
                     || upper.starts_with("DO\n")
                     || upper.starts_with("CREATE POLICY ")
-                    || upper.starts_with("CREATE OR REPLACE FUNCTION ");
+                    || upper.starts_with("CREATE FUNCTION ")
+                    || upper.starts_with("CREATE OR REPLACE FUNCTION ")
+                    || upper.starts_with("CREATE PROCEDURE ")
+                    || upper.starts_with("CREATE OR REPLACE PROCEDURE ");
                 if !is_pg_procedural {
                     parse_errors.push(format!("line {}: {err}", chunk.start_line));
                 }

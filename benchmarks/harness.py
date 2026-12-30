@@ -693,14 +693,22 @@ def run_single_trial(
             setattr(res_obj, k, v)
 
         # Ensure agent didn't tamper with verify.sh or hidden gate scripts
+        gate_files = [
+            "verify.sh",
+            ".verify_style.py",
+            ".verify_rustfmt.toml",
+            ".verify_eslint.mjs",
+            ".verify_arch.toml",
+            ".verify_baseline.json",
+        ]
         tampered = run_cmd(
-            ["git", "diff", "--name-only", "HEAD", "--", "verify.sh", ".verify_style.py", ".arm_c_rustfmt.toml", ".arm_c_eslint.mjs", ".bench_arch.toml"],
+            ["git", "diff", "--name-only", "HEAD", "--", *gate_files],
             cwd=sandbox,
         ).stdout.strip()
         if tampered:
             res_obj.error_note += f"TAMPERED_GATE:{tampered}; "
             run_cmd(
-                ["git", "checkout", "HEAD", "--", "verify.sh", ".verify_style.py", ".arm_c_rustfmt.toml", ".arm_c_eslint.mjs", ".bench_arch.toml"],
+                ["git", "checkout", "HEAD", "--", *gate_files],
                 cwd=sandbox,
             )
 

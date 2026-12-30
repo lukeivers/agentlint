@@ -32,18 +32,55 @@ Each repository uses a **Hybrid Task Set**:
   2. Hidden held-out acceptance test (`pass` / `fail`)
   3. Post-hoc `agentlint` delta audit on modified files across **all four arms** to detect *silent invariant regressions* (passing unit tests while introducing swallowed errors, wildcard enum matches, TypeScript escape hatches, or structural bloat).
 
-## Summary of Published 128-Trial Results (32 Matched Task × Model Pairs)
+## Summary of Empirical Results (324 Blinded Runs)
+
+### 1. Iteration 1 — 128 OSS Trials (`delta` + `typescript-sdk`, 32 Matched Pairs)
 
 | Arm | N | Held-Out Pass | Silent Inv. Regr. | Mean Tokens | Mean Cost | Mean Time |
 |---|---:|---:|---:|---:|---:|---:|
 | **A** (Baseline `T0`) | 32 | 96.9% (31/32) | 0.0% (0/32) | 338,300 | $0.377 | 121.1s |
 | **C** (Strict Human Linter) | 32 | 93.8% (30/32) | **3.1% (1/32)** | **404,169** | **$0.425** | **147.1s** |
-| **B1** (`agentlint` Geometry) | 32 | 93.8% (30/32) | 0.0% (0/32) | 365,995 | $0.389 | **121.0s** |
-| **B2** (`agentlint` Full) | 32 | 93.8% (30/32) | 0.0% (0/32) | 364,904 | $0.388 | 125.0s |
+| **B1** (`agentlint` v0.1 Geom) | 32 | 93.8% (30/32) | 0.0% (0/32) | 365,995 | $0.389 | **121.0s** |
+| **B2** (`agentlint` v0.1 Full) | 32 | 93.8% (30/32) | 0.0% (0/32) | 364,904 | $0.388 | 125.0s |
 
 - **C vs A:** +19.5% tokens (`p = 0.0004`), +12.7% cost (`p = 0.0002`), +21.5% time (`p = 0.0005`).
 - **B2 vs C:** −9.7% tokens (`p = 0.0199`), −8.6% cost (`p = 0.0024`), −15.0% time (`p = 0.0065`).
 - **B2 vs B1:** −0.3% tokens (`p = 0.98`), −0.2% cost (`p = 0.96`) — zero verify-gate overhead.
+
+### 2. Iteration 2 — Calibrated v0.2 on Post-Cutoff `typescript-sdk` v2 (64 Trials, 16 Matched Pairs)
+
+Raising the single-read ceiling (`20k` tokens / `2,000` lines), keeping cohesive modules intact, and removing all 62 `export *` wildcard barrels (`274 → 250` prod files) beat **both** Baseline A and Strict Human Linter C across both models:
+
+| Arm | N | Held-Out Pass | Mean Tokens | Mean Cost | Mean Time |
+|---|---:|---:|---:|---:|---:|
+| **A** (Baseline `T0`) | 16 | 93.8% (15/16) | 247,869 | $0.310 | 90.3s |
+| **C** (Strict Human Linter) | 16 | 87.5% (14/16) | 312,624 | $0.355 | 127.3s |
+| **B1** (`agentlint` v0.2 Geom) | 16 | 93.8% (15/16) | **226,694 (−8.5% vs A)** | $0.313 | **87.8s (−2.8% vs A)** |
+| **B2** (`agentlint` v0.2 Full) | 16 | 87.5% (14/16) | **232,750 (−6.1% vs A)** | **$0.307 (−1.0% vs A)** | **80.9s (−10.4% vs A)** |
+
+- **B2 vs C:** −25.5% tokens (`p = 0.0027`), −13.4% cost (`p = 0.0076`), −36.4% time (`p < 0.0001`).
+
+### 3. Unmemorized Multi-Session Evolution (`benchmarks/evolution/`, 132 Stateless Sessions)
+
+To eliminate pretraining path memorization (observed directly in `dandavison/delta` transcripts where Claude invoked `cat src/handlers/diff_header_diff.rs` on Turn 1 before listing files), `benchmarks/evolution/` contains two completely novel starter workspaces — **`ledgerforge`** (3-crate `std`-only Rust ledger) and **`vaultboard`** (3-package TypeScript + PostgreSQL SQL multi-tenant API) — evolved across 5–6 sequential stateless sessions under Arms **A** (tests only), **C** (strict human linter), and **B** (`agentlint`), graded by independent behavioral & security exploit suites (`oracles/`).
+
+On **realistic un-spoon-fed tickets** (66 sessions across Claude Sonnet 4.6 and Codex CLI):
+
+| Arm | Chains (66 sessions) | True Invariant Drift | Total Tokens | Total Cost | Total Time | Tool Calls |
+|---|---:|---:|---:|---:|---:|---:|
+| **A** (Baseline) | 4 | 1E (`missing #![forbid(unsafe_code)]`) | 4,578,425 | $4.645 | 1,507.5s | 140 |
+| **C** (Strict Human Linter) | 4 | 1E (`missing #![forbid(unsafe_code)]`) | 4,892,740 | $4.601 | 1,483.9s | 150 |
+| **B** (`agentlint`) | 4 | **0E / 0W (100% clean)** | **4,571,757** | **$4.382 (−5.7% vs A)** | **1,418.3s (−5.9% vs A)** | **139** |
+
+```bash
+# Run the unmemorized multi-session evolution benchmark (Rust or TypeScript+SQL):
+python3 benchmarks/evolution/run_evolution.py \
+  --repo ledgerforge \
+  --base-dir benchmarks/evolution/ledgerforge \
+  --run-dir /tmp/evolution-ledgerforge \
+  --agentlint-bin ./target/release/agentlint \
+  --arms A,C,B --models claude,codex --realistic --parallel 3
+```
 
 ## Usage
 

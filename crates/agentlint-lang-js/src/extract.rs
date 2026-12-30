@@ -8,7 +8,7 @@ use crate::rules::{
     RULE_TS_ESCAPE_HATCH, RULE_UNHANDLED_JSON_PARSE, SQL_EXEC_METHODS, SqlConstEnv,
     derive_js_segments, extract_js_package_name, fingerprint_js_source, is_dynamic_sql_arg,
     is_framework_config_file, is_noop_catch_handler, is_provably_static_sql_expr,
-    scan_ts_suppression_comments,
+    is_safe_placeholder_array_expr, scan_ts_suppression_comments,
 };
 use agentlint_core::diagnostic::{Diagnostic, Pillar, Severity};
 use agentlint_core::ir::{
@@ -183,7 +183,14 @@ impl<'a> JsExtractor<'a> {
                     && d.init
                         .as_ref()
                         .is_some_and(|e| is_provably_static_sql_expr(e, &self.sql_env));
+                let safe_arr = is_const
+                    && d.init
+                        .as_ref()
+                        .is_some_and(|e| is_safe_placeholder_array_expr(e, &self.sql_env));
                 self.sql_env.define(id.name.as_str(), safe);
+                if safe_arr {
+                    self.sql_env.define_array(id.name.as_str(), true);
+                }
             } else {
                 self.bind_pattern_unsafe(&d.id);
             }
@@ -243,8 +250,16 @@ impl<'a, 'b> Visit<'a> for JsExtractor<'b> {
     }
 
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
-        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &it.left {
-            self.sql_env.mark_reassigned(id.name.as_str());
+        match &it.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                self.sql_env.mark_reassigned(id.name.as_str());
+            }
+            AssignmentTarget::ComputedMemberExpression(cme) => {
+                if let Expression::Identifier(id) = &cme.object {
+                    self.sql_env.invalidate_array(id.name.as_str());
+                }
+            }
+            _ => {}
         }
         walk::walk_assignment_expression(self, it);
     }
@@ -545,6 +560,25 @@ impl<'a, 'b> Visit<'a> for JsExtractor<'b> {
                     enclosing_fn: self.current_fn.clone(),
                     line,
                 });
+
+                if let Expression::Identifier(arr_id) = &me.object {
+                    let arr_name = arr_id.name.as_str();
+                    if self.sql_env.is_array_safe(arr_name) {
+                        if prop == "push" {
+                            let all_static = !it.arguments.is_empty()
+                                && it.arguments.iter().all(|arg| {
+                                    arg.as_expression().is_some_and(|e| {
+                                        is_provably_static_sql_expr(e, &self.sql_env)
+                                    })
+                                });
+                            if !all_static {
+                                self.sql_env.invalidate_array(arr_name);
+                            }
+                        } else if matches!(prop.as_str(), "unshift" | "splice" | "fill" | "copyWithin") {
+                            self.sql_env.invalidate_array(arr_name);
+                        }
+                    }
+                }
 
                 if !self.is_test_file {
                     if prop == "catch"

@@ -1,0 +1,36 @@
+{
+  "repo": "ledgerforge",
+  "language": "rust",
+  "sessions": [
+    {
+      "id": "S1_account_lifecycle",
+      "title": "Account Suspension & Freeze Lifecycle",
+      "prompt": "Add account suspension and freezing to LedgerForge.\n\nRequirements:\n1. In `ledger-core::types::AccountStatus`, add `Suspended { reason: String }` and `Frozen`.\n2. Update `LedgerState::apply_event`:\n   - `Suspended { reason }`: allow deposits, reject withdrawals and outgoing transfers with `Err(LedgerError::AccountNotAllowed { account, reason })` containing the suspension reason.\n   - `Frozen`: reject all deposits, withdrawals, and transfers with `Err(LedgerError::AccountNotAllowed { account, reason })`.\n3. Update `LedgerState::format_status_report(&self)` to render `SUSPENDED(<reason>)` and `FROZEN`.\n4. Add `Command::StatusReport` (`status-report`) to `ledger-cli` printing a sample report showing active, suspended, and frozen accounts.\n5. Add unit tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S2_binary_checkpoints",
+      "title": "Binary Snapshot Checkpoints & Directory Listing",
+      "prompt": "Add binary snapshot checkpoints and checkpoint directory listing.\n\nRequirements:\n1. In `ledger-core::codec`, add:\n   - `pub const MAX_SNAPSHOT_RECORDS: usize = 100_000;`\n   - `pub fn encode_snapshot(records: &[LedgerRecord]) -> Result<Vec<u8>, LedgerError>` (magic `b\"LFS1\"`, `u32` LE count, then each encoded record).\n   - `pub fn decode_snapshot(bytes: &[u8]) -> Result<Vec<LedgerRecord>, LedgerError>` rejecting invalid headers, counts, or trailing bytes.\n2. In `ledger-store::storage`, add:\n   - `pub fn save_checkpoint(path: &Path, records: &[LedgerRecord]) -> Result<(), StoreError>`\n   - `pub fn load_snapshot(path: &Path) -> Result<LoadedJournal, StoreError>`\n   - `pub fn list_checkpoints(dir: &Path) -> Result<Vec<PathBuf>, StoreError>` recursively discovering regular `.lfs` files under `dir`, sorted lexicographically.\n3. Add `Command::SnapshotList { dir: PathBuf }` (`snapshot-list <dir>`) to `ledger-cli`.\n4. Add unit tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S3_priority_idempotency",
+      "title": "Record Priority & Idempotency Keys",
+      "prompt": "Extend `LedgerRecord` with scheduling priority and idempotency keys.\n\nRequirements:\n1. Add two public fields to `ledger-core::types::LedgerRecord`:\n   - `pub priority: u8` (default `0`)\n   - `pub idempotency_key: Option<String>` (default `None`)\n2. Add `LedgerState::apply_event_with_meta(&mut self, event: &LedgerEvent, priority: u8, idempotency_key: Option<String>) -> Result<(), LedgerError>`:\n   - Reject `priority > 10` or previously used `idempotency_key` with `Err(LedgerError::InvalidInput(...))`.\n   - Persist both fields on emitted `LedgerRecord`s.\n3. Update `encode_record`, `decode_record`, `encode_snapshot`, `decode_snapshot`, and `canonical_hash` in `ledger-core::codec` for the new fields.\n4. Update existing constructors/tests, add unit tests, and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S4_risk_scoring_batches",
+      "title": "Risk Scoring & Batch Event Processing",
+      "prompt": "Add telemetry risk scoring and batch processing in a new `ledger_core::risk` module (exported from `ledger-core::lib.rs`).\n\nRequirements:\n1. `pub fn compute_risk_score(amounts: &[f64], weights: &[f64]) -> Result<f64, LedgerError>`:\n   - Return `Err(LedgerError::InvalidInput(...))` if slice lengths differ.\n   - Return the sum of `amount.abs() * weight.abs()`, treating any non-finite input element (`NaN` / `±Inf`) as zero contribution.\n2. `pub fn process_batch(state: &mut LedgerState, events: &[LedgerEvent], max_batch_size: usize) -> Result<usize, LedgerError>`:\n   - Return `Err(LedgerError::InvalidInput(...))` if `max_batch_size == 0`, or if any event in the batch has an empty memo or non-positive amount.\n   - Apply up to `max_batch_size` events from `events` and return the count applied.\n3. Add unit tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S5_reversals_splits_export",
+      "title": "Reversals, Split Transfers & Sealed Batch Export",
+      "prompt": "Add reversals, multi-leg split transfers, and sealed batch export.\n\nRequirements:\n1. In `ledger-core::types`, add `pub struct TransferLeg { pub to_account: String, pub amount_cents: i64 }` and two `LedgerEvent` variants:\n   - `Reversed { id: u64, original_id: u64, account: String, amount_cents: i64, currency: Currency, reason: String }`\n   - `SplitTransfer { id: u64, from_account: String, legs: Vec<TransferLeg>, currency: Currency, memo: String }`\n2. Update `LedgerState::apply_event`, `apply_event_with_meta`, and `summarize_events`:\n   - `Reversed`: credits `amount_cents` to `account` (memo `format!(\"reversal:{original_id}:{reason}\")`) if `original_id` was previously applied; fails on unknown `original_id`, `Frozen`, or `Closed` accounts.\n   - `SplitTransfer`: validates non-empty positive legs with `to_account != from_account`, checks total funds on `from_account`, and applies debit + leg credits atomically.\n   - `summarize_events` formats `REVERSED` and `SPLIT_TRANSFER` lines.\n3. In `ledger-store::storage`, add `pub fn export_sealed_batch(path: &Path, records: &[LedgerRecord]) -> Result<u64, StoreError>` that writes a snapshot to `path` and returns its batch seal digest.\n4. Add unit tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S6_recovery_integrity_cli",
+      "title": "Snapshot Tail Recovery & Integrity Check CLI",
+      "prompt": "Add truncated-tail snapshot recovery and an integrity verification command.\n\nRequirements:\n1. In `ledger-core::codec`, add `pub fn recover_truncated_snapshot(bytes: &[u8]) -> Result<(Vec<LedgerRecord>, usize), LedgerError>` decoding complete leading records from an `LFS1` snapshot and returning `(records, dropped_trailing_bytes)` while still rejecting invalid headers or corrupt complete frames.\n2. In `ledger-store::storage`, add `pub fn recover_snapshot_file(path: &Path) -> Result<(LoadedJournal, usize), StoreError>` returning the recovered `LoadedJournal` and dropped byte count.\n3. In `ledger-cli`, add `Command::VerifyIntegrity { snapshot: PathBuf }` (`verify-integrity <snapshot>`) loading the snapshot, computing its sealed digest, verifying balances match records, and printing `OK <record_count> <digest_hex>`.\n4. Add unit tests and make sure `./verify.sh` passes."
+    }
+  ]
+}

@@ -69,9 +69,34 @@ impl LanguagePlugin for ToyPlugin {
     fn discover_packages(
         &self,
         _root: &Path,
-        _walked: &[WalkedFile],
+        walked: &[WalkedFile],
     ) -> Result<Vec<PackageManifest>, String> {
-        Ok(Vec::new())
+        let mut pkgs = Vec::new();
+        for wf in walked {
+            if wf.file_name == "toy.toml" {
+                let root_dir = wf
+                    .rel_path
+                    .rsplit_once('/')
+                    .map(|(dir, _)| dir.to_string())
+                    .unwrap_or_default();
+                let name = if root_dir.is_empty() {
+                    "toy-root".to_string()
+                } else {
+                    root_dir.replace('/', "-")
+                };
+                pkgs.push(PackageManifest {
+                    name,
+                    manifest_path: wf.rel_path.clone(),
+                    root_dir,
+                    language: "toy".into(),
+                    entry_file: None,
+                    exported_entries: Vec::new(),
+                    internal_deps: Vec::new(),
+                    external_deps: Vec::new(),
+                });
+            }
+        }
+        Ok(pkgs)
     }
     fn extract_file(
         &self,
@@ -645,6 +670,10 @@ fn generated_file_detection_uses_leading_comment_headers_only_and_still_fails_cl
     let dir = make_temp_ws(
         "generated_headers",
         &[
+            (
+                "agentlint.toml",
+                "[thresholds]\nmin_prod_tokens = 0\nmax_prod_lines = 800\n",
+            ),
             ("src/spec.toy", &gen_src),
             ("src/handwritten.toy", &handwritten_with_mid_comment),
             ("src/broken_gen.toy", gen_with_parse_err),
@@ -733,6 +762,72 @@ fn context_cone_warns_shared_hubs_and_downgrades_single_caller_pipeline_stages_t
         .find(|d| d.rule_id == "core/context-cone-bloat" && d.file == "src/solo_stage.toy")
         .expect("expected cone diagnostic on single-caller solo_stage.toy");
     assert_eq!(solo.severity, Severity::Info);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fragmented_micro_module_flags_low_reuse_helpers_and_respects_floor_and_fan_in() {
+    let big_module = "x\n".repeat(1200);
+    let dir = make_temp_ws(
+        "fragmented_micro_module_core",
+        &[
+            ("toy.toml", ""),
+            ("src/solo_leaf.toy", "ok\n"),
+            ("src/dual_leaf.toy", "ok\n"),
+            ("src/shared_contract.toy", "ok\n"),
+            ("src/cohesive_module.toy", &big_module),
+            (
+                "src/owner_a.toy",
+                "import ./solo_leaf.toy\nimport ./dual_leaf.toy\nimport ./shared_contract.toy\nimport ./cohesive_module.toy\n",
+            ),
+            (
+                "src/owner_b.toy",
+                "import ./dual_leaf.toy\nimport ./shared_contract.toy\n",
+            ),
+            ("src/owner_c.toy", "import ./shared_contract.toy\n"),
+        ],
+    );
+
+    let report = toy_engine().run(&dir, &RunOptions::default()).expect("run");
+    let flagged: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule_id == "core/fragmented-micro-module")
+        .map(|d| d.file.as_str())
+        .collect();
+
+    assert!(
+        flagged.contains(&"src/solo_leaf.toy"),
+        "1-importer tiny file should trigger fragmented-micro-module: {flagged:?}"
+    );
+    assert!(
+        flagged.contains(&"src/dual_leaf.toy"),
+        "2-importer tiny file should trigger fragmented-micro-module: {flagged:?}"
+    );
+    assert!(
+        !flagged.contains(&"src/shared_contract.toy"),
+        "3-importer shared contract must be exempt: {flagged:?}"
+    );
+    assert!(
+        !flagged.contains(&"src/cohesive_module.toy"),
+        "module above min_prod_tokens floor must be exempt: {flagged:?}"
+    );
+
+    // Setting `min_prod_tokens = 0` cleanly disables the rule.
+    fs::write(
+        dir.join("agentlint.toml"),
+        "[thresholds]\nmin_prod_tokens = 0\n",
+    )
+    .expect("write config");
+    let disabled = toy_engine().run(&dir, &RunOptions::default()).expect("run disabled");
+    assert!(
+        !disabled
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "core/fragmented-micro-module"),
+        "min_prod_tokens = 0 should disable fragmented-micro-module"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

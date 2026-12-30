@@ -83,11 +83,15 @@ pub struct WorkspaceGraph {
     /// Test call/ref counts scoped by `(language, package, symbol_name)`.
     pub call_sites_test_scoped: HashMap<(String, Option<String>, String), usize>,
     pub import_edges: BTreeMap<String, BTreeSet<String>>,
+    /// Reverse production dependency map: `target_rel_path -> sorted list of workspace files importing it`.
+    pub importers: HashMap<String, Vec<String>>,
     pub fan_in: HashMap<String, usize>,
     /// Inbound edges strictly from non-entrypoint production files (excludes binary `main.rs` / `src/bin/*.rs`).
     pub domain_fan_in: HashMap<String, usize>,
     /// Files that are pure explicit named re-export facades (no `export *`/`pub use *`, no local logic/deps).
     pub pure_explicit_barrels: HashSet<String>,
+    /// Source files exposed as public package/subpath entrypoints (e.g. `package.json` `exports`/`bin`).
+    pub package_exported_files: HashSet<String>,
     pub context_cones: HashMap<String, ContextCone>,
     pub clone_clusters: Vec<CloneCluster>,
 }

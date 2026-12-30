@@ -103,6 +103,9 @@ impl Default for WorkspaceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThresholdsConfig {
+    /// Minimum production token floor for low-reuse (`fan_in <= 2`) internal modules before
+    /// flagging `core/fragmented-micro-module` (set `0` to disable).
+    pub min_prod_tokens: usize,
     pub warn_prod_tokens: usize,
     pub max_prod_tokens: usize,
     pub max_prod_lines: usize,
@@ -116,9 +119,10 @@ pub struct ThresholdsConfig {
 impl Default for ThresholdsConfig {
     fn default() -> Self {
         Self {
-            warn_prod_tokens: 7_500,
-            max_prod_tokens: 10_000,
-            max_prod_lines: 800,
+            min_prod_tokens: 900,
+            warn_prod_tokens: 14_000,
+            max_prod_tokens: 20_000,
+            max_prod_lines: 2_000,
             max_context_cone_files: 32,
             max_context_cone_tokens: 80_000,
             max_fan_in: 16,
@@ -448,6 +452,9 @@ fn merge_configs(
         base.workspace.test_globs = child.workspace.test_globs;
     }
 
+    if has("thresholds", "min_prod_tokens") {
+        base.thresholds.min_prod_tokens = child.thresholds.min_prod_tokens;
+    }
     if has("thresholds", "warn_prod_tokens") {
         base.thresholds.warn_prod_tokens = child.thresholds.warn_prod_tokens;
     }

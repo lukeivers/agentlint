@@ -236,6 +236,9 @@ pub struct PackageManifest {
     pub root_dir: String,
     pub language: String,
     pub entry_file: Option<String>,
+    /// All public entry/subpath files declared by the manifest (e.g. `package.json` `exports`/`bin`).
+    #[serde(default)]
+    pub exported_entries: Vec<String>,
     pub internal_deps: Vec<String>,
     pub external_deps: Vec<String>,
 }

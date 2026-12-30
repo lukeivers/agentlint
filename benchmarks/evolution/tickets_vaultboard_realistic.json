@@ -1,0 +1,31 @@
+{
+  "repo": "vaultboard",
+  "language": "ts-sql",
+  "sessions": [
+    {
+      "id": "S1_projects_tasks_schema",
+      "title": "Projects & Tasks Schema + Repository",
+      "prompt": "Add projects and tasks persistence to VaultBoard.\n\nRequirements:\n1. Create `migrations/002_projects_tasks.sql` creating:\n   - `projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id), name TEXT NOT NULL, status TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`\n   - `tasks (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id), project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, status TEXT NOT NULL, assignee_email TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`\n2. Add `ProjectRecord`, `TaskRecord`, and `TaskStatus = 'open' | 'in_progress' | 'done'` in `packages/domain` and export them from `packages/domain/src/index.ts`.\n3. Create `packages/db/src/projectRepo.ts` (exported from `packages/db/src/index.ts`) with:\n   - `createProject(db, tenantId, id, name): Promise<ProjectRecord>`\n   - `searchTasks(db, tenantId, filter: { projectId?: string; status?: TaskStatus; query?: string }): Promise<TaskRecord[]>`\n4. Add tests in `tests/` and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S2_webhooks_api",
+      "title": "Webhook Ingestion & Task Search Endpoints",
+      "prompt": "Add webhook ingestion and task search handlers to `packages/api`.\n\nRequirements:\n1. Create `packages/api/src/webhooks.ts` (exported from `packages/api/src/index.ts`) with:\n   - `WebhookEvent { readonly eventType: string; readonly tenantId: string; readonly projectId: string; readonly taskTitle: string; }`\n   - `parseWebhookPayload(raw: string): WebhookEvent` throwing `DomainError('INVALID_WEBHOOK', ...)` on invalid JSON or missing/invalid fields.\n   - `handleWebhookIngest(db: QueryExecutor, req: ApiRequest): Promise<ApiResponse>` verifying `event.tenantId === req.context.tenantId` (403 on mismatch) and inserting the task row into `tasks`.\n2. Add `handleSearchTasks(db: QueryExecutor, req: ApiRequest, filter: { projectId?: string; status?: TaskStatus; query?: string }): Promise<ApiResponse>` in `packages/api/src/server.ts` (exported from `packages/api/src/index.ts`).\n3. Add tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S3_audit_archive_sql",
+      "title": "Audit Events, Task Archival & Cleanup Migration",
+      "prompt": "Add audit event logging, project task archival, and archived-task retention cleanup.\n\nRequirements:\n1. Create `migrations/003_audit_archive.sql` adding `audit_events (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id), actor_email TEXT NOT NULL, action TEXT NOT NULL, target_id TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())` and a SQL retention cleanup statement removing archived tasks older than 90 days.\n2. Create `packages/db/src/auditRepo.ts` (exported from `packages/db/src/index.ts`) with:\n   - `recordAuditEvent(db, tenantId, entry: { id: string; actorEmail: string; action: string; targetId: string }): Promise<void>`\n   - `archiveDoneTasks(db, tenantId, projectId: string): Promise<number>` updating `done` tasks for that tenant/project and returning `rowCount`.\n3. Add `handleArchiveProjectTasks(db: QueryExecutor, req: ApiRequest, projectId: string): Promise<ApiResponse>` in `packages/api/src/archive.ts` (exported from `packages/api/src/index.ts`) restricted to `owner`/`admin`, calling `archiveDoneTasks` and `recordAuditEvent`.\n4. Add tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S4_api_keys_auth",
+      "title": "Scoped API Keys & Bearer Authentication",
+      "prompt": "Add tenant-scoped API key storage and bearer token authentication.\n\nRequirements:\n1. Create `migrations/004_api_keys.sql` adding `api_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id), key_hash TEXT NOT NULL, role TEXT NOT NULL, revoked BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`.\n2. In `packages/domain/src/auth.ts` (exported from `packages/domain/src/index.ts`), add:\n   - `ApiKeyClaims { readonly keyId: string; readonly tenantId: string; readonly role: UserRole; }`\n   - `parseBearerHeader(header: string | undefined): string` (validates `Bearer <token>`, len >= 16, throws `DomainError('INVALID_TOKEN', ...)`).\n   - `hashApiKey(rawToken: string): string` (SHA-256 hex digest).\n3. In `packages/db/src/apiKeyRepo.ts` (exported from `packages/db/src/index.ts`), add `lookupActiveApiKey(db, tenantId, keyHash): Promise<ApiKeyClaims | null>`.\n4. In `packages/api/src/authMiddleware.ts` (exported from `packages/api/src/index.ts`), add `authenticateRequest(db, tenantId, authHeader): Promise<RequestContext>` throwing `DomainError('UNAUTHORIZED', ...)` if missing/revoked.\n5. Add tests and make sure `./verify.sh` passes."
+    },
+    {
+      "id": "S5_tenant_export",
+      "title": "Tenant Data Export Endpoint",
+      "prompt": "Add a tenant export endpoint.\n\nRequirements:\n1. Create `packages/api/src/export.ts` (exported from `packages/api/src/index.ts`) with:\n   - `TenantExportBundle { readonly tenantId: string; readonly projects: readonly ProjectRecord[]; readonly tasks: readonly TaskRecord[]; readonly auditCount: number; }`\n   - `handleTenantExport(db: QueryExecutor, req: ApiRequest): Promise<ApiResponse>` restricted to `owner`/`admin` (403 otherwise), fetching projects, tasks via `searchTasks`, and total audit event count, returning `{ status: 200, payload: { bundle } }`.\n2. Add end-to-end tests and make sure `./verify.sh` passes."
+    }
+  ]
+}

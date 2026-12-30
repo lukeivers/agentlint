@@ -260,9 +260,10 @@ pub(crate) fn format_starter_config(defaults: &WorkspaceConfig, pkgs: &[PackageM
     out.push_str("[workspace]\n");
     out.push_str(&format!("exclude = [{}]\n\n", exclude_toml.join(", ")));
     out.push_str("[thresholds]\n");
-    out.push_str("warn_prod_tokens = 7500\n");
-    out.push_str("max_prod_tokens = 10000\n");
-    out.push_str("max_prod_lines = 800\n");
+    out.push_str("min_prod_tokens = 900\n");
+    out.push_str("warn_prod_tokens = 14000\n");
+    out.push_str("max_prod_tokens = 20000\n");
+    out.push_str("max_prod_lines = 2000\n");
     out.push_str("max_context_cone_files = 32\n");
     out.push_str("max_context_cone_tokens = 80000\n");
     out.push_str("max_fan_in = 16\n");

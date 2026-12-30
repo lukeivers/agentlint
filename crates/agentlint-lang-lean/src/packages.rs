@@ -127,6 +127,7 @@ pub fn discover_lake_packages(
             root_dir: p.root_dir.clone(),
             language: "lean".into(),
             entry_file: derive_package_entry(p),
+            exported_entries: Vec::new(),
             internal_deps: p.internal_deps.clone(),
             external_deps: p.external_deps.clone(),
         })

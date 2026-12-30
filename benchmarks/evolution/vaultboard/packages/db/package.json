@@ -1,0 +1,9 @@
+{
+  "name": "@vaultboard/db",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@vaultboard/domain": "workspace:*"
+  }
+}

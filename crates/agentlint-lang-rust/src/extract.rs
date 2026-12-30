@@ -160,20 +160,42 @@ impl<'a> RustExtractor<'a> {
             return;
         }
         let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        self.record_inline_path_segments(segs, line);
+    }
+
+    fn record_inline_path_segments(&mut self, mut segs: Vec<String>, line: usize) {
+        if segs.len() < 2 {
+            return;
+        }
         let first = &segs[0];
-        // Only record lowercase crate/module path prefixes (excluding std/core/alloc and self/super/crate).
+        // Only record lowercase crate/module path prefixes (excluding std/core/alloc).
         if !first.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-            || matches!(
-                first.as_str(),
-                "std" | "core" | "alloc" | "self" | "super" | "crate"
-            )
+            || matches!(first.as_str(), "std" | "core" | "alloc")
         {
             return;
         }
+        if self.inline_mod_depth > 0 {
+            let mut absorbed = 0usize;
+            while absorbed < self.inline_mod_depth
+                && segs.first().map(String::as_str) == Some("super")
+            {
+                segs.remove(0);
+                absorbed += 1;
+            }
+            if absorbed > 0 && segs.first().map(String::as_str) != Some("super") {
+                segs.insert(0, "self".to_string());
+            }
+        }
+        if segs.len() < 2 {
+            return;
+        }
+        let raw_path = segs.join("::");
+        let target_package = segs.first().cloned();
+        let target_segments = segs[1..].to_vec();
         self.facts.imports.push(ImportFact {
-            raw_path: segs.join("::"),
-            target_package: Some(first.clone()),
-            target_segments: segs[1..].to_vec(),
+            raw_path,
+            target_package,
+            target_segments,
             imported_symbols: Vec::new(),
             is_wildcard: false,
             is_reexport: false,
@@ -665,12 +687,17 @@ impl<'ast, 'a> Visit<'ast> for RustExtractor<'a> {
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        let mut macro_paths = Vec::new();
         collect_macro_calls(
             node.tokens.clone(),
             self.in_test,
             self.current_fn.as_deref(),
             &mut self.facts.calls,
+            &mut macro_paths,
         );
+        for (segs, line) in macro_paths {
+            self.record_inline_path_segments(segs, line);
+        }
         visit::visit_macro(self, node);
     }
 

@@ -144,6 +144,7 @@ pub fn discover_rust_packages(
             root_dir,
             language: "rust".into(),
             entry_file,
+            exported_entries: Vec::new(),
             internal_deps,
             external_deps,
         });

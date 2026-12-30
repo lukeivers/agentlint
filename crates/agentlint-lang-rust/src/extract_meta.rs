@@ -164,17 +164,54 @@ pub fn collect_macro_calls(
     tokens: proc_macro2::TokenStream,
     in_test: bool,
     enclosing_fn: Option<&str>,
-    out: &mut Vec<CallFact>,
+    calls_out: &mut Vec<CallFact>,
+    paths_out: &mut Vec<(Vec<String>, usize)>,
 ) {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
-    for i in 0..items.len() {
+    let mut i = 0usize;
+    while i < items.len() {
         match &items[i] {
             TokenTree::Ident(id) => {
+                // Skip macro_rules metavariables (`$crate::...`, `$var`).
+                let preceded_by_dollar = i > 0
+                    && matches!(&items[i - 1], TokenTree::Punct(p) if p.as_char() == '$');
+                if !preceded_by_dollar
+                    && matches!(items.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == proc_macro2::Spacing::Joint)
+                    && matches!(items.get(i + 2), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+                    && matches!(items.get(i + 3), Some(TokenTree::Ident(_)))
+                {
+                    let line = id.span().start().line;
+                    let mut segs = vec![id.to_string()];
+                    let mut j = i;
+                    while matches!(items.get(j + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == proc_macro2::Spacing::Joint)
+                        && matches!(items.get(j + 2), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+                        && let Some(TokenTree::Ident(next_id)) = items.get(j + 3)
+                    {
+                        segs.push(next_id.to_string());
+                        j += 3;
+                    }
+                    let full_path = segs.join("::");
+                    if let Some(TokenTree::Group(g)) = items.get(j + 1)
+                        && g.delimiter() == proc_macro2::Delimiter::Parenthesis
+                    {
+                        let callee_name = segs.last().cloned().unwrap_or_else(|| full_path.clone());
+                        calls_out.push(CallFact {
+                            callee_name,
+                            full_path,
+                            in_test,
+                            enclosing_fn: enclosing_fn.map(str::to_string),
+                            line,
+                        });
+                    }
+                    paths_out.push((segs, line));
+                    i = j + 1;
+                    continue;
+                }
                 if let Some(TokenTree::Group(g)) = items.get(i + 1)
                     && g.delimiter() == proc_macro2::Delimiter::Parenthesis
                 {
                     let name = id.to_string();
-                    out.push(CallFact {
+                    calls_out.push(CallFact {
                         callee_name: name.clone(),
                         full_path: name,
                         in_test,
@@ -184,10 +221,11 @@ pub fn collect_macro_calls(
                 }
             }
             TokenTree::Group(g) => {
-                collect_macro_calls(g.stream(), in_test, enclosing_fn, out);
+                collect_macro_calls(g.stream(), in_test, enclosing_fn, calls_out, paths_out);
             }
             _ => {}
         }
+        i += 1;
     }
 }
 
