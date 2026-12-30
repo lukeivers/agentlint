@@ -41,7 +41,7 @@ Measured on Apple Silicon (release build `0.1.0`, cold run across full workspace
 
 | Repository | Languages | Files | Lines | Prod Tokens | Time | Notable Findings |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| `agentlint` (self-dogfood) | Rust | 38 | 13,886 | 120k | **29 ms** | **0 errors, 0 warnings, 0 info** |
+| `agentlint` (self-dogfood) | Rust / JS | 53 | 20,575 | 174k | **51 ms** | **0 errors, 0 warnings, 0 info** |
 | `express` | JS | 148 | 22,676 | 44k | **18 ms** | 1 monolith (`lib/response.js`, 1,076 lines), 0 errors |
 | `fastify` | JS / TS | 305 | 85,427 | 149k | **36 ms** | 5 monoliths, 4 cone hubs (`fastify.js`, `ConeFiles=32`) |
 | `hono` | TS / JS | 418 | 98,623 | 299k | **53 ms** | 532 TS escape hatches, 21 swallowed catches, 12 cone hubs |
@@ -54,9 +54,26 @@ Measured on Apple Silicon (release build `0.1.0`, cold run across full workspace
 
 ---
 
+## Empirical Agent Benchmark (128 Blinded Trials)
+
+To test whether agent-native linting actually helps — and whether mainstream strict human linters help or hurt — we ran a **blinded, 4-arm paired controlled experiment** (128 trials across [`modelcontextprotocol/typescript-sdk`](https://github.com/modelcontextprotocol/typescript-sdk) and [`dandavison/delta`](https://github.com/dandavison/delta), using Claude Opus 5.6 and Codex CLI; full harness and protocols in [`benchmarks/`](benchmarks/README.md)):
+
+- **Strict human linters (Arm C vs Baseline A, `n = 32` matched pairs):** **+19.5% tokens** (`p = 0.0004`), **+12.7% API cost** (`p = 0.0002`), **+21.5% wall time** (`p = 0.0005`), zero accuracy gain (`30/32` vs `31/32`), and the only silent invariant regression in the study.
+- **`agentlint` Full vs Strict Human Linter (Arm B2 vs Arm C, `n = 32`):** **−9.7% tokens** (`p = 0.0199`), **−8.6% API cost** (`p = 0.0024`), **−15.0% wall time** (`p = 0.0065`), **0 vs 1** silent invariant regressions (on `typescript-sdk`: **−18.8% tokens, −11.1% cost, −40.8% time, `p < 0.0001`**).
+- **`agentlint` verify-gate overhead (Arm B2 vs Arm B1, `n = 32`):** **−0.3% tokens (`p = 0.98`), −0.2% cost (`p = 0.96`)** — zero gate tax.
+- **`agentlint` Geometry vs Baseline A:** **−16.6% to −17.6% faster** on `typescript-sdk` across both models (`p ≤ 0.0034`) and **−12.6% faster** on Codex across both repos (`p < 0.0001`), while revealing that micro-splitting moderate 4–6k-token cohesive files to chase a low transitive file cap adds navigation hops for Claude — directly driving our tuned `32 files / 80k tokens` and multi-caller hub (`domain_fan_in >= 2`) defaults.
+
+---
+
 ## Installation
 
-Requires Rust **1.100+** (edition 2024). Build from a local checkout:
+Requires Rust **1.100+** (edition 2024). Install directly from GitHub:
+
+```bash
+cargo install --git https://github.com/lukeivers/agentlint agentlint-cli --locked
+```
+
+Or build from a local checkout:
 
 ```bash
 cargo install --path crates/agentlint-cli --locked

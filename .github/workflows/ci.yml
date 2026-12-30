@@ -32,7 +32,7 @@ jobs:
       - name: Verify crate packages include canonical licenses
         shell: bash
         run: |
-          for pkg in agentlint-core agentlint-lang-rust agentlint-lang-js agentlint-lang-sql agentlint-cli; do
+          for pkg in agentlint-core agentlint-lang-rust agentlint-lang-js agentlint-lang-sql agentlint-lang-lean agentlint-cli; do
             LIST=$(cargo package -p "$pkg" --list --allow-dirty --locked)
             echo "$LIST" | grep -q '^LICENSE-MIT$'
             echo "$LIST" | grep -q '^LICENSE-APACHE$'
