@@ -584,8 +584,8 @@ pub fn run_lean_graph_rules(ctx: &WorkspaceContext<'_>, file: &FileFacts) -> Vec
                         "Classical non-`module` Lean hub exposes a transitive cone of {} files (~{} prod tokens) to downstream importers.",
                         cone.reachable_files, cone.total_prod_tokens
                     ),
-                    why_agents_care: "Without Lean 4's `module` + `private import` system, every proof body and transitive `.olean` leaks upward into downstream environments, causing massive RAM blowups.".into(),
-                    remediation: "Add a leading `module` header, mark proof-only dependencies `private import`, and expose only statement/interface theorems under `public`.".into(),
+                    why_agents_care: "Without Lean 4's `module` system (where bare `import` is private and only `public import` leaks upward), every proof body and transitive `.olean` leaks into downstream environments, causing massive RAM blowups.".into(),
+                    remediation: "Migrate this cone to Lean 4 `module` files, keep proof-only dependencies as bare private `import`s on the hub, and use `public import` strictly for types appearing in `public` theorem signatures.".into(),
                     evidence: Some(format!(
                         "reachable_files={}, total_prod_tokens={}, domain_fan_in={}",
                         cone.reachable_files, cone.total_prod_tokens, domain_fan
@@ -618,10 +618,10 @@ pub fn run_lean_graph_rules(ctx: &WorkspaceContext<'_>, file: &FileFacts) -> Vec
                 line: 1,
                 symbol: None,
                 message: format!(
-                    "Lean `module` marks all {local_public_imports} local imports public (0 `private import`s), defeating `.olean.private` isolation."
+                    "Lean `module` marks all {local_public_imports} local imports `public import` (0 private bare `import`s), defeating `.olean.private` isolation."
                 ),
                 why_agents_care: "Re-exporting every internal proof dependency via `public import` leaks the full transitive `.olean` graph upward just like legacy non-`module` files.".into(),
-                remediation: "Change proof-only imports to `private import` and keep `public import` strictly for types appearing in public theorem signatures.".into(),
+                remediation: "Change proof-only `public import`s to bare private `import`s and keep `public import` strictly for types appearing in `public` theorem signatures.".into(),
                 evidence: Some(format!(
                     "local_public_imports={local_public_imports}, private_imports=0"
                 )),

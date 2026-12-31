@@ -2,6 +2,25 @@
 
 All notable changes to `agentlint` will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Pluggable Lean 4 module (`agentlint-lang-lean`, 16 rules)**:
+  - Pure-Rust Lean 4 lexer (nested `/- ... -/` block comments, `«guillemets»`, strings, line comments) and indentation/scope parser with tactic-block analysis and `lakefile.toml` / `lakefile.lean` / `lean-toolchain` config auditing.
+  - 16 Lean 4 invariant, context-physics, and Lake manifest rules: `lean/proof-escape-hatch`, `lean/custom-axiom`, `lean/kernel-bypass`, `lean/partial-definition`, `lean/mega-barrel-import`, `lean/unscoped-set-option`, `lean/unscoped-open`, `lean/global-attribute-mutation`, `lean/non-terminal-simp`, `lean/monolithic-tactic-block`, `lean/heartbeat-budget-inflation`, `lean/import-fanout-assembly`, `lean/missing-module-encapsulation`, `lean/missing-auto-implicit-off`, `lean/lakefile-hostile-options`, and `lean/unpinned-toolchain`.
+  - Honors Lean 4.22+/4.34 `module` private-by-default import semantics (bare `import Foo` inside a `module` file is private and stops transitive context-cone propagation; `public import Foo` re-exports transitively).
+- **Megascale core graph & walker scaling (`agentlint-core`)**:
+  - Replaced $O(V(V+E))$ per-node BFS with exact iterative Tarjan SCC + parallel striped bitset DP (`1024` SCCs/stripe), scaling full workspace analysis to **129,497 Lean 4 files / 18.2M lines / 503M tokens in 26.5s and 5.27 GB RSS** on a 16 GB laptop.
+  - Streaming single-pass walker, lock-free hash-bucketed clone detection, and compact token/line accounting.
+- **Companion Lean 4 megarepo reducer (`agentlint-lean-carve`)**:
+  - Standalone workspace binary (`crates/agentlint-lean-carve`) with 6 subcommands for carving multi-thousand-file Lean 4 repositories down to laptop-verifiable slices:
+    - `plan` — Parallel header scanner + exact striped bitset cut-set hub ranking & smallest-first standalone slice planner (scans 129,497 files in ~10.8s / 461 MiB peak footprint).
+    - `sanitize-lakefile` — TOML-validated `lakefile.toml` sanitizer removing nested per-process `-j<N>` thread bombs and adding standalone `[[lean_lib]]` targets.
+    - `debarrel` — Parallel full-Mathlib indexer (packed reachability bitsets, `deprecated_module` graph, full/short declarations with `to_additive` duals, live `(Class, HeadType)` typeclass `instance` index, tactic/macro index) + static antichain Mathlib de-barreler + compiler-guided `lake build --no-ansi` repair loop.
+    - `modulize` — Bottom-up classical-to-Lean-4.22+/4.34 `module` migrator (`module`, `public import`, `@[expose] public section`) preserving comments, blank lines between imports, and module docstrings.
+    - `encapsulate` — Generates thin Lean 4 `module` firewall facades exposing only public theorem signatures while keeping heavy proof cones behind bare private `import`s.
+    - `verify-slice` — Bounded-thread `lake build` + fail-closed Lean kernel `#check` / `#print axioms` auditor (rejects `sorryAx` and custom axioms), atomic JSON verification receipt writer, and optional streaming `--evict-build` `.olean` eviction.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

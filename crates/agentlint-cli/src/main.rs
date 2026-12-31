@@ -2,6 +2,7 @@
 
 use agentlint_core::baseline::BaselineFile;
 use agentlint_core::diagnostic::Severity;
+use agentlint_core::report::write_stdout_safe as write_stdout;
 use agentlint_core::{Engine, RunOptions};
 use agentlint_lang_js::JsPlugin;
 use agentlint_lang_lean::LeanPlugin;
@@ -9,7 +10,7 @@ use agentlint_lang_rust::RustPlugin;
 use agentlint_lang_sql::SqlPlugin;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -527,16 +528,6 @@ fn write_atomic_no_symlink(target: &Path, content: &str) -> Result<(), String> {
         return Err(format!("failed to replace `{}`: {e}", target.display()));
     }
     Ok(())
-}
-
-/// BrokenPipe-safe stdout writer so piping into `head` / `jq` never panics with exit 101.
-fn write_stdout(text: &str) -> Result<(), String> {
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(format!("stdout write failed: {e}")),
-    }
 }
 
 fn print_report(

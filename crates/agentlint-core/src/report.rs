@@ -3,6 +3,7 @@
 use crate::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::io::{self, ErrorKind, Write};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LanguageStats {
@@ -319,4 +320,15 @@ fn truncate_left(s: &str, max_chars: usize) -> String {
     let skip = count - max_chars + 3;
     let tail: String = s.chars().skip(skip).collect();
     format!("...{tail}")
+}
+
+/// BrokenPipe-safe stdout writer shared by `agentlint` and companion CLIs so piping into
+/// `head` / `jq` never panics with exit 101.
+pub fn write_stdout_safe(text: &str) -> Result<(), String> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(format!("stdout write failed: {e}")),
+    }
 }

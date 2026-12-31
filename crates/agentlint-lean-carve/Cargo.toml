@@ -1,0 +1,27 @@
+[package]
+name = "agentlint-lean-carve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Companion Lean 4 megarepo reducer, Mathlib de-barreler, module firewall generator, and laptop slice verifier for agentlint"
+
+[[bin]]
+name = "agentlint-lean-carve"
+path = "src/main.rs"
+
+[dependencies]
+agentlint-core = { path = "../agentlint-core" }
+agentlint-lang-lean = { path = "../agentlint-lang-lean" }
+clap.workspace = true
+globset.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

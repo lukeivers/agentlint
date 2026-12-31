@@ -41,7 +41,7 @@ Measured on Apple Silicon (release build `0.1.0`, cold run across full workspace
 
 | Repository | Languages | Files | Lines | Prod Tokens | Time | Notable Findings |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| `agentlint` (self-dogfood) | Rust / JS | 53 | 20,575 | 174k | **51 ms** | **0 errors, 0 warnings, 0 info** |
+| `agentlint` (self-dogfood) | Rust / JS | 61 | 26,972 | 232k | **50 ms** | **0 errors, 0 warnings, 0 info** |
 | `express` | JS | 148 | 22,676 | 44k | **18 ms** | 1 monolith (`lib/response.js`, 1,076 lines), 0 errors |
 | `fastify` | JS / TS | 305 | 85,427 | 149k | **36 ms** | 5 monoliths, 4 cone hubs (`fastify.js`, `ConeFiles=32`) |
 | `hono` | TS / JS | 418 | 98,623 | 299k | **53 ms** | 532 TS escape hatches, 21 swallowed catches, 12 cone hubs |
@@ -83,10 +83,17 @@ Requires Rust **1.100+** (edition 2024). Install directly from GitHub:
 cargo install --git https://github.com/lukeivers/agentlint agentlint-cli --locked
 ```
 
+Or build/install the Lean 4 megarepo companion tool (`agentlint-lean-carve`):
+
+```bash
+cargo install --git https://github.com/lukeivers/agentlint agentlint-lean-carve --locked
+```
+
 Or build from a local checkout:
 
 ```bash
 cargo install --path crates/agentlint-cli --locked
+cargo install --path crates/agentlint-lean-carve --locked
 ```
 
 Or build without installing globally:
@@ -121,7 +128,7 @@ agentlint check . --select "rust/*" --ignore "rust/hostile-rustfmt-config"
 # 6. Generate a starter agentlint.toml tailored to detected workspace packages
 agentlint init . --write
 
-# 7. Inspect all 58 registered rules or explain any specific rule
+# 7. Inspect all 62 registered rules or explain any specific rule
 agentlint rules
 agentlint explain rust/wildcard-match-workspace-enum
 ```
@@ -296,10 +303,56 @@ Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-
 | `lean/monolithic-tactic-block` | Cognition | `warning` | Single `by` tactic proof block exceeding 80 lines or 600 tokens without helper lemma decomposition. |
 | `lean/heartbeat-budget-inflation` | Cognition | `warning` | Inflated elaboration budgets (`maxHeartbeats` > 400k or 0, `synthInstance.maxHeartbeats` > 100k or 0, `maxRecDepth` > 2000) in Lean files or Lake manifests. |
 | `lean/import-fanout-assembly` | Cognition | `warning` | Flat mega-assembly file directly importing more than 40 modules in one file. |
-| `lean/missing-module-encapsulation` | Cognition | `warning` / `info` | High-cone classical non-`module` Lean hub leaking `.olean` proof bodies transitively (or `module` file marking all local imports `public` with 0 `private import`s). |
+| `lean/missing-module-encapsulation` | Cognition | `warning` / `info` | High-cone classical non-`module` Lean hub leaking `.olean` proof bodies transitively (or `module` file marking all local imports `public import` with zero bare private `import`s). |
 | `lean/missing-auto-implicit-off` | Hostile Config | `warning` | Lake project (`lakefile.toml` table or array-of-tables, or `lakefile.lean`) omitting `autoImplicit = false` (or `-DautoImplicit=false`). |
 | `lean/lakefile-hostile-options` | Hostile Config | `warning` / `error` | Lake manifest explicitly re-enabling `autoImplicit = true` (`error`), disabling `linter.all = false`, or hardcoding nested `-j<N>` thread flags in `weakLeanArgs`/`moreLeanArgs`. |
 | `lean/unpinned-toolchain` | Hostile Config | `warning` | Lake project missing `lean-toolchain` or tracking an unpinned channel (`stable`, `nightly`, `master`/`main`). |
+
+---
+
+## Companion Tool: `agentlint-lean-carve` (Lean 4 Megarepo Reducer)
+
+While `agentlint` stays strictly read-only, **`agentlint-lean-carve`** is a companion CLI in this workspace that automates carving huge Lean 4 / Mathlib repositories down to laptop-verifiable slices without needing a 1 TB RAM build server:
+
+```bash
+# 1. Scan 130k+ Lean files in ~11s (<500 MiB RAM), rank cut-set hubs & smallest-first slices
+agentlint-lean-carve plan /path/to/lean-repo --min-cone 20 --top-slices 20 --top-hubs 20
+
+# 2. Strip hostile nested `-jN` thread flags from lakefile.toml and add standalone [[lean_lib]] targets
+agentlint-lean-carve sanitize-lakefile /path/to/lean-repo \
+  --add-target RiemannHypothesis=GaussianModel.Foundations.RiemannHypothesisAndCodes --apply
+
+# 3. Replace bare `import Mathlib` with minimal antichain Mathlib imports + compiler-guided repair loop
+agentlint-lean-carve debarrel /path/to/lean-repo \
+  --target PCurvature.KatzTheorems.RationalEigenvalues \
+  --apply --verify --fix-deprecations --threads 3 --max-rounds 8
+
+# 4. Migrate a slice's build cone bottom-up to Lean 4.22+/4.34 `module` files
+agentlint-lean-carve modulize /path/to/lean-repo \
+  --target PCurvature.KatzTheorems.RationalEigenvalues --apply --verify --threads 3
+
+# 5. Generate a thin Lean 4 `module` firewall facade (public statement types + bare private proof import)
+agentlint-lean-carve encapsulate /path/to/lean-repo \
+  --source MyRepo.HeavyProof \
+  --facade MyRepo.Public \
+  --public-import MyRepo.Statement \
+  --export "main_thm=MyRepo.main_thm::MyStatement" --apply --verify
+
+# 6. Build, kernel-verify `#check` + `#print axioms` (fail-closed), write JSON receipt, optionally evict `.olean`s
+agentlint-lean-carve verify-slice /path/to/lean-repo \
+  --lake-target RiemannHypothesis \
+  --module GaussianModel.Foundations.RiemannHypothesisAndCodes \
+  --theorem GaussianFoundations.Main.riemann \
+  --expected-type _root_.RiemannHypothesis \
+  --receipt rh_receipt.json --threads 3
+```
+
+### Verified Lean 4.34 Megarepo Results (`constantterm/gln`, 16 GB Apple Silicon Laptop)
+- **`plan`**: Scanned all **129,497 `.lean` files / 18,202,632 lines** in **10.78 s** using **461 MiB peak memory footprint (506 MiB RSS, 0 swaps)** to compute exact cut-set hubs and smallest-first standalone slices.
+- **`debarrel --apply --verify`**: Hands-free on an untouched 17-file `PCurvature.KatzTheorems.RationalEigenvalues` slice (`bare Mathlib 2 → 0`, 6 files updated across 5 compiler-guided rounds, transitive Mathlib imports cut **8,529 → 3,906 (−54.2%)**, exit `0` in `4m49s`).
+- **`modulize --apply --verify`**: Migrated all 17 classical files in that slice bottom-up into Lean 4.34 `module` files, automatically catching and repairing a hidden Mathlib private-import dependency in 2 rounds (`exit 0` in `53s`).
+- **`encapsulate --apply --verify`**: Generated a Lean 4.34 `module` firewall facade (`PCurvature.KatzTheorems.Kronecker.Public`) exposing `kronecker` publicly while hiding its proof cone behind a bare private `import`; cut downstream `module` load time **5.65 s → 1.75 s (3.2× faster)**, max RSS **1.85 GiB → 1.12 GiB (−39.3%)** (and **3.0× less RSS / 4.4× faster** than a classical non-`module` consumer at `3.35 GiB / 7.76 s`), while `#print axioms` stayed kernel-sound (`[propext, Classical.choice, Quot.sound]`, `1.96 s`).
+- **`verify-slice`**: Verified the de-barreled 649-file `_root_.RiemannHypothesis` cone (`32 → 0` bare `import Mathlib`, mean transitive Mathlib modules/file cut **8,529 → 2,939 (−65.5%)**, `0` warnings, axioms strictly `[propext, Classical.choice, Quot.sound]`, kernel audit in **4.2 s / 635 MiB peak footprint**).
 
 ---
 
@@ -309,12 +362,13 @@ Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-
 
 ```text
 crates/
-├── agentlint-core/       # Language-agnostic IR, unified walker, parallel workspace graph, suppressions, baselines, invariants, reporters
-├── agentlint-lang-rust/  # Pluggable Rust 2024 module (single-pass syn AST + dataflow + inline #[cfg(test)] isolation)
-├── agentlint-lang-js/    # Pluggable JS/TS module (oxc_parser ESM/CJS/JSX/TSX/MTS/CTS + JSONC config audit)
-├── agentlint-lang-sql/   # Pluggable SQL module (statement/trigger/dollar-quote splitter + sqlparser PG/SQLite AST)
-├── agentlint-lang-lean/  # Pluggable Lean 4 module (pure-Rust lexer, indentation/scope parser, tactic analyzer, Lake config audit)
-└── agentlint-cli/        # Unified `agentlint` binary registering all active language plugins
+├── agentlint-core/        # Language-agnostic IR, unified walker, parallel workspace graph, suppressions, baselines, invariants, reporters
+├── agentlint-lang-rust/   # Pluggable Rust 2024 module (single-pass syn AST + dataflow + inline #[cfg(test)] isolation)
+├── agentlint-lang-js/     # Pluggable JS/TS module (oxc_parser ESM/CJS/JSX/TSX/MTS/CTS + JSONC config audit)
+├── agentlint-lang-sql/    # Pluggable SQL module (statement/trigger/dollar-quote splitter + sqlparser PG/SQLite AST)
+├── agentlint-lang-lean/   # Pluggable Lean 4 module (pure-Rust lexer, indentation/scope parser, tactic analyzer, Lake config audit)
+├── agentlint-lean-carve/  # Companion Lean 4 megarepo reducer (`plan`, `sanitize-lakefile`, `debarrel`, `modulize`, `encapsulate`, `verify-slice`)
+└── agentlint-cli/         # Unified `agentlint` binary registering all active language plugins
 ```
 
 Adding a new language (`agentlint-lang-python`, `agentlint-lang-go`, `agentlint-lang-c`, ...) requires implementing one trait — `agentlint_core::plugin::LanguagePlugin` — and registering it in `agentlint-cli`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact plugin checklist.

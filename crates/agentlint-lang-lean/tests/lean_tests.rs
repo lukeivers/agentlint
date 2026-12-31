@@ -719,7 +719,8 @@ leanOptions = [{name = "autoImplicit", value = true}, {name = "linter.all", valu
             format!("def leaf_{i} : Nat := {i}\n"),
         ));
         hub_imports.push_str(&format!("import {mod_name}\n"));
-        priv_mod_imports.push_str(&format!("private import {mod_name}\n"));
+        // In Lean 4.22+ `module` files, bare `import` is private by default.
+        priv_mod_imports.push_str(&format!("import {mod_name}\n"));
         if i < 12 {
             pub_only_mod_imports.push_str(&format!("public import {mod_name}\n"));
         }

@@ -217,7 +217,9 @@ impl LanguagePlugin for LeanPlugin {
                 imported_symbols: Vec::new(),
                 is_wildcard: false,
                 is_reexport: false,
-                is_private_import: imp.is_private,
+                // In Lean 4.22+ `module` files, bare `import Foo` is private by default;
+                // only `public import Foo` re-exports into the public `.olean` interface.
+                is_private_import: (is_lean_module && !imp.is_public) || imp.is_private,
                 line: imp.line,
                 in_test: is_test_file,
             })

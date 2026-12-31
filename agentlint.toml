@@ -28,7 +28,7 @@ reason = "Every Rust source file in agentlint must forbid unsafe code on line 1.
 [[invariants.boundary]]
 name = "core-stays-language-agnostic"
 from = ["crates/agentlint-core/**"]
-forbid_packages = ["agentlint-lang-rust", "agentlint-lang-js", "agentlint-lang-sql", "agentlint-lang-lean", "agentlint-cli"]
+forbid_packages = ["agentlint-lang-rust", "agentlint-lang-js", "agentlint-lang-sql", "agentlint-lang-lean", "agentlint-lean-carve", "agentlint-cli"]
 reason = "agentlint-core must remain 100% language-agnostic so new language plugins compose cleanly."
 
 [[overrides]]
