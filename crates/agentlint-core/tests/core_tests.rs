@@ -127,6 +127,7 @@ impl LanguagePlugin for ToyPlugin {
                     imported_symbols: Vec::new(),
                     is_wildcard: false,
                     is_reexport: false,
+                    is_private_import: false,
                     line: line_no,
                     in_test: is_test_file,
                 });
@@ -181,13 +182,14 @@ impl LanguagePlugin for ToyPlugin {
             is_generated: is_generated_source(source, "toy"),
             is_entrypoint: false,
             is_lib_root: false,
+            is_lean_module: false,
             total_lines: lines,
             prod_lines: if is_test_file { 0 } else { lines },
             total_tokens: tokens,
             prod_tokens: if is_test_file { 0 } else { tokens },
             test_tokens: if is_test_file { tokens } else { 0 },
             first_line: source.lines().next().unwrap_or("").to_string(),
-            raw_source: source.to_string(),
+            inline_suppressions: Vec::new(),
             test_line_ranges,
             enums: Vec::new(),
             structs: Vec::new(),
@@ -827,6 +829,54 @@ fn fragmented_micro_module_flags_low_reuse_helpers_and_respects_floor_and_fan_in
             .iter()
             .any(|d| d.rule_id == "core/fragmented-micro-module"),
         "min_prod_tokens = 0 should disable fragmented-micro-module"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn striped_tarjan_scc_context_cones_are_exact_across_multiple_stripes_and_cycles() {
+    // 1,100 files spans > 1 bitset stripe (STRIPE_BITS = 1024), verifying multi-stripe reduction,
+    // exact reachability on chains + cycles, and hub inheritance without O(N*E) blowup.
+    let mut owned: Vec<(String, String)> = vec![(
+        "agentlint.toml".into(),
+        "[thresholds]\nmax_context_cone_files = 500\nmax_context_cone_tokens = 9999999\nmin_prod_tokens = 0\n"
+            .into(),
+    )];
+    // Chain of 1,098 nodes: n_0 -> n_1 -> ... -> n_1097, plus a 3-node cycle at the bottom
+    for i in 0..1097 {
+        owned.push((
+            format!("src/n_{i:04}.toy"),
+            format!("import ./n_{:04}.toy\ncall step\n", i + 1),
+        ));
+    }
+    owned.push((
+        "src/n_1097.toy".into(),
+        "import ./cyc_a.toy\ncall step\n".into(),
+    ));
+    owned.push(("src/cyc_a.toy".into(), "import ./cyc_b.toy\n".into()));
+    owned.push(("src/cyc_b.toy".into(), "import ./cyc_a.toy\n".into()));
+
+    let borrowed: Vec<(&str, &str)> = owned.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    let dir = make_temp_ws("multi_stripe_scc", &borrowed);
+
+    let report = toy_engine()
+        .run(&dir, &RunOptions::default())
+        .expect("run multi-stripe SCC test");
+
+    // `n_0000` reaches all 1,099 other files (1,097 chain nodes + 2 cycle nodes) across 2 stripes!
+    // Because n_0000 inherits from n_0001 -> ... -> n_0598 (first file with reachable_files = 501),
+    // the reported root-cause cone bottleneck must be `src/n_0598.toy` with exactly 501 reachable files!
+    let cone_diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.rule_id == "core/context-cone-bloat")
+        .expect("expected root-cause context-cone-bloat diagnostic");
+    assert_eq!(cone_diag.file, "src/n_0598.toy", "diag={cone_diag:#?}");
+    assert!(
+        cone_diag.message.contains("spans 501 files"),
+        "expected exact 501 reachable files across multi-stripe DAG+cycle, got: {}",
+        cone_diag.message
     );
 
     let _ = fs::remove_dir_all(&dir);

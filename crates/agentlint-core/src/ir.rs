@@ -308,6 +308,15 @@ pub struct FunctionFact {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlineSuppression {
+    pub line: usize,
+    pub is_file_scope: bool,
+    pub target_line: usize,
+    pub rules: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportFact {
     pub raw_path: String,
     pub target_package: Option<String>,
@@ -318,6 +327,10 @@ pub struct ImportFact {
     pub is_wildcard: bool,
     /// True when this import edge originates from a re-export (`export { X } from`, `pub use`).
     pub is_reexport: bool,
+    /// True when this import is encapsulated and not re-exported transitively to downstream
+    /// importers (e.g. Lean 4.22+ `private import` inside a `module`).
+    #[serde(default)]
+    pub is_private_import: bool,
     pub line: usize,
     pub in_test: bool,
 }
@@ -384,13 +397,17 @@ pub struct FileFacts {
     pub is_generated: bool,
     pub is_entrypoint: bool,
     pub is_lib_root: bool,
+    /// True when this Lean 4 file declares a leading `module` header (encapsulating `private import`s).
+    pub is_lean_module: bool,
     pub total_lines: usize,
     pub prod_lines: usize,
     pub total_tokens: usize,
     pub prod_tokens: usize,
     pub test_tokens: usize,
     pub first_line: String,
-    pub raw_source: String,
+    /// Pre-parsed inline `agentlint-ignore` directives extracted during Pass 1 so raw source text
+    /// does not need to stay resident in memory across large workspaces.
+    pub inline_suppressions: Vec<InlineSuppression>,
     /// Inclusive 1-based line ranges `(start, end)` of inline `#[cfg(test)]` modules/functions.
     pub test_line_ranges: Vec<(usize, usize)>,
     pub enums: Vec<EnumFact>,

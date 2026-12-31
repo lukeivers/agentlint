@@ -51,6 +51,7 @@ Measured on Apple Silicon (release build `0.1.0`, cold run across full workspace
 | `helix` | Rust / JS / SQL | 269 | 109,685 | 848k | **191 ms** | 35 glob re-exports, 23 monoliths, 7 cone hubs, 1 symlink-unsafe walk |
 | `typst` | Rust / JS | 423 | 170,911 | 1.62M | **231 ms** | 140 wildcard barrel re-exports, 58 monoliths, 12 cone hubs |
 | `RustPython` | Rust / JS | 647 | 540,979 | 6.02M | **751 ms** | 161 monoliths, 68 structural clones, 244 enum wildcards |
+| `constantterm/gln` | Lean 4 | **129,497** | **18,202,147** | **503.3M** | **26.5 s** | 5.27 GB RSS on 16 GB laptop; 19,965 bare `import Mathlib`, 10,891 heartbeat inflations, 2,103 unencapsulated hubs, 131 flat assembly files, 46,553 clones |
 
 ---
 
@@ -218,7 +219,7 @@ See [`examples/`](examples/) for complete starter configs for human-to-agent mig
 
 ---
 
-## Rule Catalog (58 Built-In Rules)
+## Rule Catalog (62 Built-In Rules)
 
 Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-readable metadata.
 
@@ -280,7 +281,7 @@ Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-
 | `sql/plaintext-secret-column` | Invariant | `warning` | Text column named like a credential (`password`/`secret`/`token`/`api_key`) without hash/encrypted qualifier. |
 | `sql/select-star-in-view` | Invariant | `warning` | `CREATE VIEW` using `SELECT *` instead of explicit projected columns. |
 
-### Lean 4 Plugin (`agentlint-lang-lean`, 12 Rules)
+### Lean 4 Plugin (`agentlint-lang-lean`, 16 Rules)
 | Rule ID | Pillar | Default | What it catches |
 | :--- | :--- | :--- | :--- |
 | `lean/proof-escape-hatch` | Invariant | `error` | `sorry` or `admit` proof escape hatches in production Lean files (lexically exact; ignores comments, strings, guillemets `«sorry»`, and field projections). |
@@ -288,12 +289,16 @@ Run `agentlint rules --json` or `agentlint explain <rule-id>` for exact machine-
 | `lean/kernel-bypass` | Invariant | `error` | `native_decide`, `Lean.ofReduceBool`, `Lean.trustCompiler`, `@[implemented_by ...]`, `@[extern ...]`, or `unsafe` declarations. |
 | `lean/partial-definition` | Invariant | `warning` | `partial def` bypassing Lean's termination checker and creating opaque definitions. |
 | `lean/mega-barrel-import` | Cognition | `warning` | Root mega-barrel imports (`import Mathlib`, `Batteries`, `Aesop`, `Init`, `Std`) instead of targeted submodules. |
-| `lean/unscoped-set-option` | Cognition / Invariant | `warning` / `error` | File-wide `set_option` without `in` (elevated to `error` when disabling `linter.*`, `sorryAsError`, or enabling `autoImplicit`). |
+| `lean/unscoped-set-option` | Cognition / Invariant | `warning` / `error` | File-wide `set_option` without `in` (elevated to `error` when disabling safety linters, `sorryAsError`, or enabling `autoImplicit`; style/section-var linters remain `warning`). |
 | `lean/unscoped-open` | Cognition | `info` | File-wide `open` / `open scoped` without `in` leaking namespace symbols across the file. |
 | `lean/global-attribute-mutation` | Cognition | `warning` | Unscoped `attribute [simp]` / `[ext]` / `[instance]` (without `local`/`scoped` or `in`) globally mutating existing symbols. |
 | `lean/non-terminal-simp` | Invariant | `warning` | Non-terminal bare `simp` / `simp [...]` (not `simp only [...]` or `simp?`) followed by another tactic in the same proof sequence. |
 | `lean/monolithic-tactic-block` | Cognition | `warning` | Single `by` tactic proof block exceeding 80 lines or 600 tokens without helper lemma decomposition. |
-| `lean/missing-auto-implicit-off` | Hostile Config | `warning` | Lake project (`lakefile.toml` or `lakefile.lean`) omitting `autoImplicit = false` (or `-DautoImplicit=false`). |
+| `lean/heartbeat-budget-inflation` | Cognition | `warning` | Inflated elaboration budgets (`maxHeartbeats` > 400k or 0, `synthInstance.maxHeartbeats` > 100k or 0, `maxRecDepth` > 2000) in Lean files or Lake manifests. |
+| `lean/import-fanout-assembly` | Cognition | `warning` | Flat mega-assembly file directly importing more than 40 modules in one file. |
+| `lean/missing-module-encapsulation` | Cognition | `warning` / `info` | High-cone classical non-`module` Lean hub leaking `.olean` proof bodies transitively (or `module` file marking all local imports `public` with 0 `private import`s). |
+| `lean/missing-auto-implicit-off` | Hostile Config | `warning` | Lake project (`lakefile.toml` table or array-of-tables, or `lakefile.lean`) omitting `autoImplicit = false` (or `-DautoImplicit=false`). |
+| `lean/lakefile-hostile-options` | Hostile Config | `warning` / `error` | Lake manifest explicitly re-enabling `autoImplicit = true` (`error`), disabling `linter.all = false`, or hardcoding nested `-j<N>` thread flags in `weakLeanArgs`/`moreLeanArgs`. |
 | `lean/unpinned-toolchain` | Hostile Config | `warning` | Lake project missing `lean-toolchain` or tracking an unpinned channel (`stable`, `nightly`, `master`/`main`). |
 
 ---

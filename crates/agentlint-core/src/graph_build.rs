@@ -6,11 +6,11 @@ use crate::graph::{
 };
 use crate::graph_barrels::{build_barrel_table, expand_full_barrel_targets, resolve_selective_symbol};
 use crate::graph_resolve::{
-    compute_context_cone_idx, cone_exceeds_budget, resolve_js_package_entry,
+    compute_all_context_cones, cone_exceeds_budget, reconstruct_deepest_chain,
+    resolve_js_package_entry,
 };
 use crate::ir::{FileFacts, PackageManifest};
-use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) fn build_workspace_graph(
     packages: Vec<PackageManifest>,
@@ -38,6 +38,21 @@ pub(crate) fn build_workspace_graph(
     // Keyed by `(language, norm_pkg)` -> preferred library root (never overwritten by main.rs!).
     let mut pkg_root_file: HashMap<(String, String), usize> = HashMap::new();
     let mut clone_buckets: HashMap<(String, u64), Vec<CloneMember>> = HashMap::new();
+
+    let mut non_pub_fn_names: HashSet<(&str, &str)> = HashSet::new();
+    for file in &files {
+        if file.is_test_file {
+            continue;
+        }
+        for func in &file.functions {
+            if !func.in_test && !func.is_public {
+                non_pub_fn_names.insert((file.language.as_str(), func.name.as_str()));
+                if func.qualified_name != func.name {
+                    non_pub_fn_names.insert((file.language.as_str(), func.qualified_name.as_str()));
+                }
+            }
+        }
+    }
 
     for (idx, file) in files.iter().enumerate() {
         file_by_path.insert(file.rel_path.clone(), idx);
@@ -149,19 +164,27 @@ pub(crate) fn build_workspace_graph(
         }
 
         for call in &file.calls {
+            let need_name = non_pub_fn_names.contains(&(file.language.as_str(), call.callee_name.as_str()));
+            let need_full = call.full_path != call.callee_name
+                && non_pub_fn_names.contains(&(file.language.as_str(), call.full_path.as_str()));
+            if !need_name && !need_full {
+                continue;
+            }
             let is_test = call.in_test || file.is_test_file;
             let map = if is_test {
                 &mut call_sites_test_scoped
             } else {
                 &mut call_sites_prod_scoped
             };
-            *map.entry((
-                file.language.clone(),
-                file.package.clone(),
-                call.callee_name.clone(),
-            ))
-            .or_insert(0) += 1;
-            if call.full_path != call.callee_name {
+            if need_name {
+                *map.entry((
+                    file.language.clone(),
+                    file.package.clone(),
+                    call.callee_name.clone(),
+                ))
+                .or_insert(0) += 1;
+            }
+            if need_full {
                 *map.entry((
                     file.language.clone(),
                     file.package.clone(),
@@ -173,19 +196,27 @@ pub(crate) fn build_workspace_graph(
 
         // Function-as-value and symbol references count as uses for dead-helper analysis!
         for sref in &file.symbol_refs {
+            let need_name = non_pub_fn_names.contains(&(file.language.as_str(), sref.name.as_str()));
+            let need_full = sref.full_path != sref.name
+                && non_pub_fn_names.contains(&(file.language.as_str(), sref.full_path.as_str()));
+            if !need_name && !need_full {
+                continue;
+            }
             let is_test = sref.in_test || file.is_test_file;
             let map = if is_test {
                 &mut call_sites_test_scoped
             } else {
                 &mut call_sites_prod_scoped
             };
-            *map.entry((
-                file.language.clone(),
-                file.package.clone(),
-                sref.name.clone(),
-            ))
-            .or_insert(0) += 1;
-            if sref.full_path != sref.name {
+            if need_name {
+                *map.entry((
+                    file.language.clone(),
+                    file.package.clone(),
+                    sref.name.clone(),
+                ))
+                .or_insert(0) += 1;
+            }
+            if need_full {
                 *map.entry((
                     file.language.clone(),
                     file.package.clone(),
@@ -249,12 +280,15 @@ pub(crate) fn build_workspace_graph(
         })
         .collect();
 
-    // Integer-indexed adjacency list for production-to-production graph edges.
+    // Integer-indexed adjacency lists for production-to-production graph edges.
+    // `public_adj` propagates transitively to downstream importers; `private_adj` captures
+    // Lean 4.22+ `private import` edges inside `module` files (counted in the file's own cone
+    // and fan-in, but encapsulated from downstream transitive cones).
     let n_files = files.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_files];
+    let mut public_adj: Vec<Vec<usize>> = vec![Vec::new(); n_files];
+    let mut private_adj: Vec<Vec<usize>> = vec![Vec::new(); n_files];
     let mut fan_in_idx: Vec<usize> = vec![0; n_files];
     let mut domain_fan_in_idx: Vec<usize> = vec![0; n_files];
-    let mut import_edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut expanded_targets: Vec<usize> = Vec::new();
 
     for (src_idx, file) in files.iter().enumerate() {
@@ -262,17 +296,18 @@ pub(crate) fn build_workspace_graph(
             continue;
         }
         let src_is_bin_entrypoint = file.is_entrypoint && !file.is_lib_root;
-        let mut seen_targets: HashSet<usize> = HashSet::new();
-        let edges_set = import_edges.entry(file.rel_path.clone()).or_default();
+        let mut seen_public: HashSet<usize> = HashSet::new();
+        let mut seen_private: HashSet<usize> = HashSet::new();
+        let mut seen_any: HashSet<usize> = HashSet::new();
 
         for res in &resolved_imports[src_idx] {
             let target_idx = res.target_idx;
-            edges_set.insert(files[target_idx].rel_path.clone());
 
             if res.is_reexport && !res.is_wildcard {
                 continue;
             }
 
+            let is_encapsulated = file.is_lean_module && res.is_private_import;
             expanded_targets.clear();
             let target_is_barrel = !barrels[target_idx].explicit_reexports.is_empty()
                 || barrels[target_idx].has_wildcard_reexport;
@@ -288,27 +323,37 @@ pub(crate) fn build_workspace_graph(
             }
 
             for &resolved_t in &expanded_targets {
-                if resolved_t != src_idx
-                    && !files[resolved_t].is_test_file
-                    && seen_targets.insert(resolved_t)
-                {
-                    adj[src_idx].push(resolved_t);
+                if resolved_t == src_idx || files[resolved_t].is_test_file {
+                    continue;
+                }
+                if seen_any.insert(resolved_t) {
                     fan_in_idx[resolved_t] += 1;
                     if !src_is_bin_entrypoint {
                         domain_fan_in_idx[resolved_t] += 1;
                     }
-                    edges_set.insert(files[resolved_t].rel_path.clone());
+                }
+                if is_encapsulated {
+                    if !seen_public.contains(&resolved_t) && seen_private.insert(resolved_t) {
+                        private_adj[src_idx].push(resolved_t);
+                    }
+                } else if seen_public.insert(resolved_t) {
+                    public_adj[src_idx].push(resolved_t);
                 }
             }
         }
-        adj[src_idx].sort_unstable();
+        // If a target was imported both privately and publicly in the same file, public wins.
+        if !private_adj[src_idx].is_empty() && !seen_public.is_empty() {
+            private_adj[src_idx].retain(|t| !seen_public.contains(t));
+        }
+        public_adj[src_idx].sort_unstable();
+        private_adj[src_idx].sort_unstable();
     }
 
     let mut fan_in: HashMap<String, usize> = HashMap::with_capacity(n_files);
     let mut domain_fan_in: HashMap<String, usize> = HashMap::with_capacity(n_files);
     let mut importers_idx: Vec<Vec<usize>> = vec![Vec::new(); n_files];
-    for (src_idx, targets) in adj.iter().enumerate() {
-        for &t in targets {
+    for src_idx in 0..n_files {
+        for &t in public_adj[src_idx].iter().chain(private_adj[src_idx].iter()) {
             importers_idx[t].push(src_idx);
         }
     }
@@ -388,42 +433,9 @@ pub(crate) fn build_workspace_graph(
         }
     }
 
-    let raw_cones: Vec<Option<ContextCone>> = (0..n_files)
-        .into_par_iter()
-        .map_init(
-            || {
-                (
-                    vec![0u32; n_files],
-                    vec![usize::MAX; n_files],
-                    0u32,
-                    VecDeque::new(),
-                )
-            },
-            |(seen_gen, parent, epoch, queue), idx| {
-                if files[idx].is_test_file {
-                    return None;
-                }
-                *epoch = match epoch.checked_add(1) {
-                    Some(next) => next,
-                    None => {
-                        seen_gen.fill(0);
-                        1
-                    }
-                };
-                Some(compute_context_cone_idx(
-                    idx,
-                    &adj,
-                    &files,
-                    seen_gen,
-                    parent,
-                    *epoch,
-                    queue,
-                    max_context_cone_files,
-                    max_context_cone_tokens,
-                ))
-            },
-        )
-        .collect();
+    let cone_comp = compute_all_context_cones(&public_adj, &private_adj, &files);
+    let raw_cones = cone_comp.cones;
+    let deepest_next = cone_comp.deepest_next;
 
     let exceeds_budget = |c: &ContextCone| -> bool {
         cone_exceeds_budget(c, max_context_cone_files, max_context_cone_tokens)
@@ -437,8 +449,9 @@ pub(crate) fn build_workspace_graph(
         if !exceeds_budget(my_cone) || my_cone.reachable_files < 4 {
             continue;
         }
-        let best_upstream = adj[src_idx]
+        let best_upstream = public_adj[src_idx]
             .iter()
+            .chain(private_adj[src_idx].iter())
             .copied()
             .filter_map(|nbr| {
                 let nc = raw_cones[nbr].as_ref()?;
@@ -482,6 +495,9 @@ pub(crate) fn build_workspace_graph(
         if let Some(mut cone) = opt_cone {
             cone.inherited_from = inherited_by[idx].map(|h| files[h].rel_path.clone());
             cone.downstream_inheritors = inheritor_counts[idx];
+            if cone.inherited_from.is_none() && exceeds_budget(&cone) {
+                cone.sample_chain = reconstruct_deepest_chain(idx, &deepest_next, &files);
+            }
             context_cones.insert(files[idx].rel_path.clone(), cone);
         }
     }
@@ -514,7 +530,6 @@ pub(crate) fn build_workspace_graph(
         workspace_nominal_types,
         call_sites_prod_scoped,
         call_sites_test_scoped,
-        import_edges,
         importers,
         fan_in,
         domain_fan_in,

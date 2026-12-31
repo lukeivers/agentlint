@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
 use crate::invariants_match::{is_preceded_by_lean_ident, lean_char_lit_len};
-use crate::ir::FileFacts;
+use crate::ir::{FileFacts, InlineSuppression};
 use std::collections::{HashMap, HashSet};
 
 pub const RULE_UNJUSTIFIED_SUPPRESSION: &str = "core/unjustified-suppression";
@@ -52,9 +52,13 @@ struct ParsedDirective {
 /// Properly tracks multi-line Rust raw strings (`r#"..."#`), JS template literals (`` `...` ``),
 /// SQL single-quoted strings, and `/* ... */` block comments so string fixtures are NEVER mistaken
 /// for suppression directives.
-fn parse_file_directives(file: &FileFacts) -> Vec<ParsedDirective> {
-    let lines: Vec<&str> = file.raw_source.lines().collect();
-    let comment_spans = extract_real_comments(&file.raw_source, &file.language);
+pub fn parse_inline_suppressions(source: &str, language: &str) -> Vec<InlineSuppression> {
+    // Fast skip: almost all files contain no `agentlint-ignore` comment at all.
+    if !source.contains("agentlint-ignore") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let comment_spans = extract_real_comments(source, language);
     let mut out = Vec::new();
 
     for (line_no, comment_text) in comment_spans {
@@ -95,31 +99,51 @@ fn parse_file_directives(file: &FileFacts) -> Vec<ParsedDirective> {
             continue;
         }
 
-        let scope = if is_file_scope {
-            SuppressionScope::File
+        let target_line = if is_file_scope {
+            line_no
         } else {
             let mut next_line = line_no + 1;
             while next_line <= lines.len() && lines[next_line - 1].trim().is_empty() {
                 next_line += 1;
             }
-            SuppressionScope::LineOrNext {
-                comment_line: line_no,
-                target_line: next_line,
-            }
+            next_line
         };
 
-        out.push(ParsedDirective {
-            file: file.rel_path.clone(),
-            language: file.language.clone(),
+        out.push(InlineSuppression {
             line: line_no,
-            scope,
+            is_file_scope,
+            target_line,
             rules,
             reason,
-            used: false,
         });
     }
 
     out
+}
+
+fn parsed_directives_from_file(file: &FileFacts) -> Vec<ParsedDirective> {
+    file.inline_suppressions
+        .iter()
+        .map(|sup| {
+            let scope = if sup.is_file_scope {
+                SuppressionScope::File
+            } else {
+                SuppressionScope::LineOrNext {
+                    comment_line: sup.line,
+                    target_line: sup.target_line,
+                }
+            };
+            ParsedDirective {
+                file: file.rel_path.clone(),
+                language: file.language.clone(),
+                line: sup.line,
+                scope,
+                rules: sup.rules.clone(),
+                reason: sup.reason.clone(),
+                used: false,
+            }
+        })
+        .collect()
 }
 
 /// Whole-file lexical comment extractor (skips Rust `///`/`//!` and Lean `/--`/`/-!` doc comments,
@@ -490,10 +514,10 @@ pub fn apply_inline_suppressions(
     let mut suppression_diagnostics = Vec::new();
 
     for f in files {
-        let parsed = parse_file_directives(f);
-        if parsed.is_empty() {
+        if f.inline_suppressions.is_empty() {
             continue;
         }
+        let parsed = parsed_directives_from_file(f);
         let mut valid = Vec::new();
         for dir in parsed {
             if dir.reason.is_empty() {

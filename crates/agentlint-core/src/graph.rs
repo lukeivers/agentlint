@@ -2,7 +2,7 @@
 
 use crate::config::AgentLintConfig;
 use crate::ir::{EnumFact, FileFacts, PackageManifest};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct EnumLocation {
@@ -82,7 +82,6 @@ pub struct WorkspaceGraph {
     pub call_sites_prod_scoped: HashMap<(String, Option<String>, String), usize>,
     /// Test call/ref counts scoped by `(language, package, symbol_name)`.
     pub call_sites_test_scoped: HashMap<(String, Option<String>, String), usize>,
-    pub import_edges: BTreeMap<String, BTreeSet<String>>,
     /// Reverse production dependency map: `target_rel_path -> sorted list of workspace files importing it`.
     pub importers: HashMap<String, Vec<String>>,
     pub fan_in: HashMap<String, usize>,

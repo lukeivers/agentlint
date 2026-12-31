@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::config::ForbiddenPatternRule;
+use crate::config::{ForbiddenPatternRule, InvariantsConfig, RequiredHeaderRule};
 use crate::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
 use crate::graph::{WorkspaceContext, normalize_pkg_ident};
 use crate::graph_resolve::{
@@ -97,14 +97,86 @@ fn line_in_test_range(file: &FileFacts, line: usize) -> bool {
         .any(|&(s, e)| line >= s && line <= e)
 }
 
-pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
-    let mut out = Vec::new();
-    let inv = &ctx.config.invariants;
+struct CompiledRequiredHeader<'a> {
+    rule: &'a RequiredHeaderRule,
+    matcher: GlobMatcher,
+}
 
-    // 1. Forbid home paths (boundary-aware, catches Windows escaped paths too)
-    if inv.forbid_home_paths {
-        for file in &ctx.graph.files {
-            for (idx, line) in file.raw_source.lines().enumerate() {
+struct CompiledForbiddenPattern<'a> {
+    rule: &'a ForbiddenPatternRule,
+    matcher: GlobMatcher,
+    compiled_regex: Option<Regex>,
+    match_comments: bool,
+    severity: Severity,
+}
+
+/// Precompiled per-file text invariant scanner executed during Pass 1 while file source text is
+/// already loaded, avoiding retaining raw source strings in memory across large workspaces.
+pub struct PerFileInvariantScanner<'a> {
+    forbid_home_paths: bool,
+    required_headers: Vec<CompiledRequiredHeader<'a>>,
+    forbidden_patterns: Vec<CompiledForbiddenPattern<'a>>,
+}
+
+impl<'a> PerFileInvariantScanner<'a> {
+    pub fn compile(inv: &'a InvariantsConfig) -> Self {
+        let required_headers = inv
+            .required_header
+            .iter()
+            .filter_map(|rule| {
+                Some(CompiledRequiredHeader {
+                    rule,
+                    matcher: compile_glob(&rule.glob)?,
+                })
+            })
+            .collect();
+
+        let forbidden_patterns = inv
+            .forbidden_pattern
+            .iter()
+            .filter_map(|rule| {
+                let matcher = compile_glob(&rule.glob)?;
+                let severity = match rule.severity {
+                    Some(ov) => ov.into_severity()?,
+                    None => Severity::Error,
+                };
+                let compiled_regex = rule.regex.as_deref().and_then(|r| Regex::new(r).ok());
+                let match_comments = rule.literal.as_deref().is_some_and(|lit| {
+                    lit.starts_with("//")
+                        || lit.starts_with("/*")
+                        || lit.starts_with("--")
+                        || lit.starts_with("/-")
+                });
+                Some(CompiledForbiddenPattern {
+                    rule,
+                    matcher,
+                    compiled_regex,
+                    match_comments,
+                    severity,
+                })
+            })
+            .collect();
+
+        Self {
+            forbid_home_paths: inv.forbid_home_paths,
+            required_headers,
+            forbidden_patterns,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.forbid_home_paths
+            && self.required_headers.is_empty()
+            && self.forbidden_patterns.is_empty()
+    }
+
+    pub fn scan_file(&self, file: &FileFacts, source: &str, out: &mut Vec<Diagnostic>) {
+        if self.is_empty() {
+            return;
+        }
+
+        if self.forbid_home_paths {
+            for (idx, line) in source.lines().enumerate() {
                 if let Some(prefix) = find_home_path_leak(line) {
                     out.push(Diagnostic {
                         rule_id: RULE_HOME_PATH_LEAK.into(),
@@ -124,9 +196,104 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                 }
             }
         }
-    }
 
-    // 2. Forbid external deps
+        for req in &self.required_headers {
+            if (req.rule.exclude_tests && file.is_test_file)
+                || !req.matcher.is_match(&file.rel_path)
+            {
+                continue;
+            }
+            let target_line = source
+                .lines()
+                .nth(req.rule.line.saturating_sub(1))
+                .unwrap_or("");
+            if !target_line.contains(&req.rule.contains) {
+                out.push(Diagnostic {
+                    rule_id: RULE_REQUIRED_HEADER.into(),
+                    language: file.language.clone(),
+                    pillar: Pillar::DeclaredInvariant,
+                    severity: Severity::Error,
+                    file: file.rel_path.clone(),
+                    line: req.rule.line,
+                    symbol: None,
+                    message: format!(
+                        "Line {} must contain `{}` ({}).",
+                        req.rule.line, req.rule.contains, req.rule.reason
+                    ),
+                    why_agents_care: "Enforces mandatory file-level safety invariants deterministically across all agent-created files.".into(),
+                    remediation: format!(
+                        "Add `{}` on line {} of `{}`.",
+                        req.rule.contains, req.rule.line, file.rel_path
+                    ),
+                    evidence: Some(format!("actual_line={:?}", target_line.trim())),
+                });
+            }
+        }
+
+        let mut stripped_cache: Option<Vec<(usize, String)>> = None;
+        for pat in &self.forbidden_patterns {
+            if (pat.rule.exclude_tests && file.is_test_file)
+                || !pat.matcher.is_match(&file.rel_path)
+            {
+                continue;
+            }
+            if !pat.rule.languages.is_empty()
+                && !pat.rule.languages.iter().any(|l| l == &file.language)
+            {
+                continue;
+            }
+
+            if pat.match_comments {
+                for (idx, line) in source.lines().enumerate() {
+                    let line_no = idx + 1;
+                    if pat.rule.exclude_tests && line_in_test_range(file, line_no) {
+                        continue;
+                    }
+                    if pattern_matches_line(
+                        pat.rule.literal.as_deref(),
+                        pat.compiled_regex.as_ref(),
+                        line,
+                    ) {
+                        out.push(make_forbidden_pattern_diag(
+                            pat.rule,
+                            pat.severity,
+                            file,
+                            line_no,
+                            line.trim(),
+                        ));
+                    }
+                }
+            } else {
+                let code_lines = stripped_cache
+                    .get_or_insert_with(|| strip_comments_by_line(source, &file.language));
+                for (line_no, code_line) in code_lines.iter() {
+                    if pat.rule.exclude_tests && line_in_test_range(file, *line_no) {
+                        continue;
+                    }
+                    if pattern_matches_line(
+                        pat.rule.literal.as_deref(),
+                        pat.compiled_regex.as_ref(),
+                        code_line,
+                    ) {
+                        out.push(make_forbidden_pattern_diag(
+                            pat.rule,
+                            pat.severity,
+                            file,
+                            *line_no,
+                            code_line.trim(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let inv = &ctx.config.invariants;
+
+    // 1. Forbid external deps (source-text invariants run in Pass 1 via `PerFileInvariantScanner`).
     if inv.forbid_external_deps {
         for pkg in &ctx.graph.packages {
             for dep in &pkg.external_deps {
@@ -153,42 +320,7 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    // 3. Required header lines
-    for rule in &inv.required_header {
-        let Some(matcher) = compile_glob(&rule.glob) else {
-            continue;
-        };
-        for file in &ctx.graph.files {
-            if (rule.exclude_tests && file.is_test_file) || !matcher.is_match(&file.rel_path) {
-                continue;
-            }
-            let target_line = file
-                .raw_source
-                .lines()
-                .nth(rule.line.saturating_sub(1))
-                .unwrap_or("");
-            if !target_line.contains(&rule.contains) {
-                out.push(Diagnostic {
-                    rule_id: RULE_REQUIRED_HEADER.into(),
-                    language: file.language.clone(),
-                    pillar: Pillar::DeclaredInvariant,
-                    severity: Severity::Error,
-                    file: file.rel_path.clone(),
-                    line: rule.line,
-                    symbol: None,
-                    message: format!(
-                        "Line {} must contain `{}` ({}).",
-                        rule.line, rule.contains, rule.reason
-                    ),
-                    why_agents_care: "Enforces mandatory file-level safety invariants deterministically across all agent-created files.".into(),
-                    remediation: format!("Add `{}` on line {} of `{}`.", rule.contains, rule.line, file.rel_path),
-                    evidence: Some(format!("actual_line={:?}", target_line.trim())),
-                });
-            }
-        }
-    }
-
-    // 4. Dependency boundaries (package manifests — BOTH internal & external — plus source imports)
+    // 2. Dependency boundaries (package manifests — BOTH internal & external — plus source imports)
     for rule in &inv.boundary {
         let from_matchers: Vec<_> = rule.from.iter().filter_map(|g| compile_glob(g)).collect();
         let forbid_pkgs_norm: Vec<String> = rule
@@ -370,21 +502,48 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
             if !scope_matchers.is_empty() && !matches_any(&scope_matchers, &file.rel_path) {
                 continue;
             }
-            let trigger_call = file.calls.iter().enumerate().find(|(_, c)| {
-                !(rule.exclude_tests && c.in_test)
-                    && (c.callee_name == rule.trigger
-                        || matches_symbol_path(&c.full_path, &rule.trigger))
-            });
-            let Some((trig_idx, trig)) = trigger_call else {
+            let trigger_site = if !file.calls.is_empty() {
+                file.calls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| {
+                        !(rule.exclude_tests && c.in_test)
+                            && (c.callee_name == rule.trigger
+                                || matches_symbol_path(&c.full_path, &rule.trigger))
+                    })
+                    .map(|(idx, c)| (false, idx, c.line, c.full_path.as_str()))
+            } else {
+                file.symbol_refs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, r)| {
+                        !(rule.exclude_tests && r.in_test)
+                            && (r.name == rule.trigger
+                                || matches_symbol_path(&r.full_path, &rule.trigger))
+                    })
+                    .map(|(idx, r)| (true, idx, r.line, r.full_path.as_str()))
+            };
+            let Some((from_srefs, trig_idx, trig_line, trig_path)) = trigger_site else {
                 continue;
             };
-            let has_companion = file.calls.iter().enumerate().any(|(idx, c)| {
-                idx != trig_idx
-                    && !(rule.exclude_tests && c.in_test)
-                    && rule.require_in_file.iter().any(|req| {
-                        c.callee_name == *req || matches_symbol_path(&c.full_path, req)
-                    })
-            });
+            let has_companion = if !from_srefs {
+                file.calls.iter().enumerate().any(|(idx, c)| {
+                    idx != trig_idx
+                        && !(rule.exclude_tests && c.in_test)
+                        && rule.require_in_file.iter().any(|req| {
+                            c.callee_name == *req || matches_symbol_path(&c.full_path, req)
+                        })
+                })
+            } else {
+                file.symbol_refs.iter().enumerate().any(|(idx, r)| {
+                    idx != trig_idx
+                        && !(rule.exclude_tests && r.in_test)
+                        && rule
+                            .require_in_file
+                            .iter()
+                            .any(|req| r.name == *req || matches_symbol_path(&r.full_path, req))
+                })
+            };
             if !has_companion {
                 out.push(Diagnostic {
                     rule_id: RULE_MANDATORY_PAIR.into(),
@@ -392,8 +551,8 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                     pillar: Pillar::DeclaredInvariant,
                     severity: Severity::Error,
                     file: file.rel_path.clone(),
-                    line: trig.line,
-                    symbol: Some(trig.full_path.clone()),
+                    line: trig_line,
+                    symbol: Some(trig_path.to_string()),
                     message: format!(
                         "Mandatory pair `{}` violated: `{}` called without companion ({}) ({}).",
                         rule.name,
@@ -407,76 +566,8 @@ pub fn run_declared_invariants(ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {
                         rule.require_in_file.join(", "),
                         rule.trigger
                     ),
-                    evidence: Some(format!("trigger={}", trig.full_path)),
+                    evidence: Some(format!("trigger={trig_path}")),
                 });
-            }
-        }
-    }
-
-    // 7. Forbidden literal / regex custom patterns (language-aware comments + inline #[cfg(test)] ranges!)
-    for rule in &inv.forbidden_pattern {
-        let Some(matcher) = compile_glob(&rule.glob) else {
-            continue;
-        };
-        let compiled_regex = rule.regex.as_deref().and_then(|r| Regex::new(r).ok());
-        let match_comments = rule.literal.as_deref().is_some_and(|lit| {
-            lit.starts_with("//")
-                || lit.starts_with("/*")
-                || lit.starts_with("--")
-                || lit.starts_with("/-")
-        });
-        let sev = match rule.severity {
-            Some(ov) => match ov.into_severity() {
-                Some(s) => s,
-                None => continue,
-            },
-            None => Severity::Error,
-        };
-
-        for file in &ctx.graph.files {
-            if (rule.exclude_tests && file.is_test_file) || !matcher.is_match(&file.rel_path) {
-                continue;
-            }
-            if !rule.languages.is_empty() && !rule.languages.iter().any(|l| l == &file.language) {
-                continue;
-            }
-
-            if match_comments {
-                for (idx, line) in file.raw_source.lines().enumerate() {
-                    let line_no = idx + 1;
-                    if rule.exclude_tests && line_in_test_range(file, line_no) {
-                        continue;
-                    }
-                    if pattern_matches_line(rule.literal.as_deref(), compiled_regex.as_ref(), line) {
-                        out.push(make_forbidden_pattern_diag(
-                            rule,
-                            sev,
-                            file,
-                            line_no,
-                            line.trim(),
-                        ));
-                    }
-                }
-            } else {
-                for (line_no, code_line) in strip_comments_by_line(&file.raw_source, &file.language)
-                {
-                    if rule.exclude_tests && line_in_test_range(file, line_no) {
-                        continue;
-                    }
-                    if pattern_matches_line(
-                        rule.literal.as_deref(),
-                        compiled_regex.as_ref(),
-                        &code_line,
-                    ) {
-                        out.push(make_forbidden_pattern_diag(
-                            rule,
-                            sev,
-                            file,
-                            line_no,
-                            code_line.trim(),
-                        ));
-                    }
-                }
             }
         }
     }

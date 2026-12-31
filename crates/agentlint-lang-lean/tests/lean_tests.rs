@@ -684,3 +684,208 @@ lean_lib «AppLib» where
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn catches_megascale_lean_rules_and_enforces_module_private_import_isolation() {
+    let mut files: Vec<(String, String)> = vec![
+        (
+            "lakefile.toml".into(),
+            r#"name = "Mega"
+weakLeanArgs = ["-j4"]
+
+[[lean_lib]]
+name = "SafeArr"
+roots = ["Mega"]
+leanOptions = [{name = "autoImplicit", value = false}, {name = "maxHeartbeats", value = 4000000}]
+
+[[lean_lib]]
+name = "BadSub"
+roots = ["BadSub"]
+leanOptions = [{name = "autoImplicit", value = true}, {name = "linter.all", value = false}]
+"#
+            .into(),
+        ),
+        ("lean-toolchain".into(), "leanprover/lean4:v4.34.1\n".into()),
+    ];
+
+    // 105 leaf files to trigger high-cone `missing-module-encapsulation` + `import-fanout-assembly`
+    let mut hub_imports = String::new();
+    let mut priv_mod_imports = String::from("module\n\n");
+    let mut pub_only_mod_imports = String::from("module\n\n");
+    for i in 0..105 {
+        let mod_name = format!("Mega.Leaf{i:03}");
+        files.push((
+            format!("Mega/Leaf{i:03}.lean"),
+            format!("def leaf_{i} : Nat := {i}\n"),
+        ));
+        hub_imports.push_str(&format!("import {mod_name}\n"));
+        priv_mod_imports.push_str(&format!("private import {mod_name}\n"));
+        if i < 12 {
+            pub_only_mod_imports.push_str(&format!("public import {mod_name}\n"));
+        }
+    }
+
+    // Classical non-module flat mega-assembly hub importing 105 leaves
+    files.push((
+        "Mega/ClassicalHub.lean".into(),
+        format!(
+            "{hub_imports}\nset_option maxHeartbeats 0 in\nset_option linter.style.haveILetI false\nset_option linter.unusedSectionVars false\ndef hubVal : Nat := leaf_0\n"
+        ),
+    ));
+    // Two downstream callers so ClassicalHub has domain_fan_in >= 2
+    files.push((
+        "Mega/CallerA.lean".into(),
+        "import Mega.ClassicalHub\ndef callerA : Nat := hubVal\n".into(),
+    ));
+    files.push((
+        "Mega/CallerB.lean".into(),
+        "import Mega.ClassicalHub\ndef callerB : Nat := hubVal\n".into(),
+    ));
+
+    // Properly encapsulated Lean 4 `module` using `private import` -> downstream sees cone of 1!
+    files.push((
+        "Mega/EncapBoundary.lean".into(),
+        format!("{priv_mod_imports}\npublic def boundaryVal : Nat := 1\n"),
+    ));
+    files.push((
+        "Mega/DownstreamOfEncap.lean".into(),
+        "import Mega.EncapBoundary\ndef downstreamVal : Nat := boundaryVal\n".into(),
+    ));
+
+    // Lean 4 `module` that marks 12 local imports public with 0 private imports -> Info advisory
+    files.push((
+        "Mega/LeakyModule.lean".into(),
+        format!("{pub_only_mod_imports}\npublic def leakyVal : Nat := leaf_0\n"),
+    ));
+
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    let dir = make_temp_ws("megascale", &borrowed);
+
+    let report = lean_engine()
+        .run(&dir, &RunOptions::default())
+        .expect("run megascale lean test");
+
+    // 1. `lakefile.toml` hostile options & heartbeat inflation detected cleanly:
+    //    - `autoImplicit = true` on `BadSub` -> Error
+    //    - `linter.all = false` on `BadSub` -> Warning
+    //    - `weakLeanArgs = ["-j4"]` -> Warning
+    //    - `maxHeartbeats = 4000000` on `SafeArr` -> `lean/heartbeat-budget-inflation`
+    assert!(
+        report.diagnostics.iter().any(|d| d.file == "lakefile.toml"
+            && d.rule_id == "lean/lakefile-hostile-options"
+            && d.severity == Severity::Error
+            && d.message.contains("autoImplicit = true")),
+        "expected autoImplicit=true Error on lakefile.toml: {:#?}",
+        report.diagnostics
+    );
+    assert!(
+        report.diagnostics.iter().any(|d| d.file == "lakefile.toml"
+            && d.rule_id == "lean/lakefile-hostile-options"
+            && d.message.contains("linter.all = false")),
+        "expected linter.all=false Warning on lakefile.toml"
+    );
+    assert!(
+        report.diagnostics.iter().any(|d| d.file == "lakefile.toml"
+            && d.rule_id == "lean/lakefile-hostile-options"
+            && d.message.contains("-j4")),
+        "expected nested -j4 thread warning on lakefile.toml"
+    );
+    assert!(
+        report.diagnostics.iter().any(|d| d.file == "lakefile.toml"
+            && d.rule_id == "lean/heartbeat-budget-inflation"),
+        "expected heartbeat inflation on lakefile.toml"
+    );
+
+    // 2. Source-level rules on `ClassicalHub.lean`:
+    //    - `set_option maxHeartbeats 0 in` -> `lean/heartbeat-budget-inflation` (even with `in`!)
+    //    - `linter.style.haveILetI false` & `linter.unusedSectionVars false` -> Warning (NOT Error!)
+    //    - 105 direct imports -> `lean/import-fanout-assembly`
+    //    - non-`module` high-cone hub -> `lean/missing-module-encapsulation`
+    let hub_diags: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.file == "Mega/ClassicalHub.lean")
+        .collect();
+    assert!(
+        hub_diags
+            .iter()
+            .any(|d| d.rule_id == "lean/heartbeat-budget-inflation"),
+        "expected heartbeat-budget-inflation on ClassicalHub: {hub_diags:#?}"
+    );
+    assert!(
+        hub_diags
+            .iter()
+            .any(|d| d.rule_id == "lean/import-fanout-assembly"),
+        "expected import-fanout-assembly on ClassicalHub: {hub_diags:#?}"
+    );
+    assert!(
+        hub_diags
+            .iter()
+            .any(|d| d.rule_id == "lean/missing-module-encapsulation"
+                && d.severity == Severity::Warning),
+        "expected missing-module-encapsulation Warning on ClassicalHub: {hub_diags:#?}"
+    );
+    let style_opts: Vec<_> = hub_diags
+        .iter()
+        .filter(|d| d.rule_id == "lean/unscoped-set-option")
+        .collect();
+    assert_eq!(style_opts.len(), 2);
+    assert!(
+        style_opts.iter().all(|d| d.severity == Severity::Warning),
+        "style/unusedSectionVars unscoped options should be Warning, not Error: {style_opts:#?}"
+    );
+
+    // 3. `module` + `private import` encapsulates downstream cone:
+    //    `DownstreamOfEncap.lean` imports `EncapBoundary.lean` (which privately imports 105 leaves),
+    //    so `DownstreamOfEncap.lean` must NOT trigger `core/context-cone-bloat`!
+    assert!(
+        !report.diagnostics.iter().any(|d| {
+            d.file == "Mega/DownstreamOfEncap.lean" && d.rule_id == "core/context-cone-bloat"
+        }),
+        "DownstreamOfEncap should be insulated by EncapBoundary's private imports!"
+    );
+
+    // 4. `LeakyModule.lean` (a `module` marking all 12 local imports public, 0 private) gets Info!
+    assert!(
+        report.diagnostics.iter().any(|d| {
+            d.file == "Mega/LeakyModule.lean"
+                && d.rule_id == "lean/missing-module-encapsulation"
+                && d.severity == Severity::Info
+        }),
+        "LeakyModule should trigger Info missing-module-encapsulation"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn recognizes_lakefile_toml_array_of_tables_auto_implicit_off() {
+    let dir = make_temp_ws(
+        "arr_opts",
+        &[
+            (
+                "lakefile.toml",
+                "name = \"ArrPkg\"\n[[lean_lib]]\nname = \"ArrPkg\"\nleanOptions = [{name = \"autoImplicit\", value = false}]\n",
+            ),
+            ("lean-toolchain", "leanprover/lean4:v4.34.1\n"),
+            ("ArrPkg.lean", "def ok : Nat := 1\n"),
+        ],
+    );
+
+    let report = lean_engine()
+        .run(&dir, &RunOptions::default())
+        .expect("run array-of-tables lakefile test");
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule_id == "lean/missing-auto-implicit-off"),
+        "array-of-tables autoImplicit=false must satisfy missing-auto-implicit-off: {:#?}",
+        report.diagnostics
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

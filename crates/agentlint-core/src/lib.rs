@@ -23,6 +23,7 @@ use diagnostic::{Diagnostic, RuleMeta, Severity};
 use globset::GlobMatcher;
 use graph::WorkspaceContext;
 use graph_build::build_workspace_graph;
+use invariants::PerFileInvariantScanner;
 use ir::{FileFacts, PackageManifest};
 use plugin::LanguagePlugin;
 use rayon::prelude::*;
@@ -36,7 +37,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use suppress::apply_inline_suppressions;
+use suppress::{apply_inline_suppressions, parse_inline_suppressions};
 use walk::{build_strict_globset, compile_strict_glob, rel_path_utf8, walk_workspace};
 
 #[derive(Debug, Clone, Default)]
@@ -247,9 +248,13 @@ impl Engine {
             .map_err(|e| format!("failed to initialize worker pool: {e}"))?;
 
         let max_file_bytes = config.thresholds.max_file_bytes;
+        let per_file_invariants = PerFileInvariantScanner::compile(&config.invariants);
+        let preserve_per_line_refs =
+            !config.invariants.authority.is_empty() || !config.invariants.mandatory_pair.is_empty();
 
-        // Pass 1: read & extract FileFacts in parallel, failing closed on I/O errors and
-        // recording explicit `parse_error` diagnostics for oversized or non-UTF-8 files.
+        // Pass 1: read & extract FileFacts in parallel, evaluate source-text invariants and
+        // inline suppressions while source is hot in cache, and compact duplicate per-line refs
+        // so raw source text never needs to stay resident across large workspaces.
         let extracted_results: Vec<Result<FileFacts, String>> = pool.install(|| {
             source_targets
                 .par_iter()
@@ -275,13 +280,26 @@ impl Engine {
                     }
 
                     match fs::read_to_string(&wf.abs_path) {
-                        Ok(source) => Ok(plugin.extract_file(
-                            &canonical_root,
-                            &wf.rel_path,
-                            &source,
-                            owner_pkg,
-                            is_test_file,
-                        )),
+                        Ok(source) => {
+                            let mut facts = plugin.extract_file(
+                                &canonical_root,
+                                &wf.rel_path,
+                                &source,
+                                owner_pkg,
+                                is_test_file,
+                            );
+                            facts.inline_suppressions =
+                                parse_inline_suppressions(&source, &facts.language);
+                            if !per_file_invariants.is_empty() {
+                                let mut inv_diags = Vec::new();
+                                per_file_invariants.scan_file(&facts, &source, &mut inv_diags);
+                                facts.pending_diagnostics.extend(inv_diags);
+                            }
+                            if !preserve_per_line_refs {
+                                compact_file_refs(&mut facts);
+                            }
+                            Ok(facts)
+                        }
                         Err(e) if e.kind() == ErrorKind::InvalidData => Ok(make_error_file_facts(
                             &wf.rel_path,
                             plugin.id(),
@@ -545,5 +563,26 @@ impl Engine {
         }
         pkgs.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(format_starter_config(&defaults, &pkgs))
+    }
+}
+
+/// Deduplicates per-file call and symbol references when no line-level `authority` or
+/// `mandatory_pair` invariant requires keeping every individual call line, cutting peak memory
+/// dramatically on large codebases while preserving exact `dead-safety-helper` reachability.
+fn compact_file_refs(facts: &mut FileFacts) {
+    if !facts.calls.is_empty() {
+        let mut seen: HashSet<(bool, String, String)> = HashSet::with_capacity(facts.calls.len());
+        facts.calls.retain(|c| {
+            seen.insert((c.in_test, c.callee_name.clone(), c.full_path.clone()))
+        });
+        facts.calls.shrink_to_fit();
+    }
+    if !facts.symbol_refs.is_empty() {
+        let mut seen: HashSet<(bool, String, String)> =
+            HashSet::with_capacity(facts.symbol_refs.len());
+        facts.symbol_refs.retain(|r| {
+            seen.insert((r.in_test, r.name.clone(), r.full_path.clone()))
+        });
+        facts.symbol_refs.shrink_to_fit();
     }
 }

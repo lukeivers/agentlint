@@ -51,6 +51,7 @@ pub(crate) fn record_import_decl(
         imported_symbols,
         is_wildcard,
         is_reexport: false,
+        is_private_import: false,
         line,
         in_test: is_test_file,
     });
@@ -72,6 +73,7 @@ pub(crate) fn record_dynamic_import(
             imported_symbols: Vec::new(),
             is_wildcard: false,
             is_reexport: false,
+            is_private_import: false,
             line,
             in_test: is_test_file,
         });
@@ -112,6 +114,7 @@ pub(crate) fn record_export_all(
         imported_symbols: Vec::new(),
         is_wildcard,
         is_reexport: true,
+        is_private_import: false,
         line,
         in_test: false,
     });
@@ -155,6 +158,7 @@ pub(crate) fn record_export_from(
         imported_symbols,
         is_wildcard: false,
         is_reexport: true,
+        is_private_import: false,
         line,
         in_test: false,
     });

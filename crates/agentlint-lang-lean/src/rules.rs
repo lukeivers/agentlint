@@ -2,6 +2,8 @@
 
 use crate::syntax::{AttrScope, DeclKind, EscapeKind, ParsedLeanFile};
 use agentlint_core::diagnostic::{Diagnostic, Pillar, RuleMeta, Severity};
+use agentlint_core::graph::WorkspaceContext;
+use agentlint_core::ir::FileFacts;
 
 pub const RULE_PROOF_ESCAPE_HATCH: &str = "lean/proof-escape-hatch";
 pub const RULE_CUSTOM_AXIOM: &str = "lean/custom-axiom";
@@ -13,10 +15,19 @@ pub const RULE_UNSCOPED_OPEN: &str = "lean/unscoped-open";
 pub const RULE_GLOBAL_ATTR_MUTATION: &str = "lean/global-attribute-mutation";
 pub const RULE_NON_TERMINAL_SIMP: &str = "lean/non-terminal-simp";
 pub const RULE_MONOLITHIC_TACTIC_BLOCK: &str = "lean/monolithic-tactic-block";
+pub const RULE_HEARTBEAT_INFLATION: &str = "lean/heartbeat-budget-inflation";
+pub const RULE_IMPORT_FANOUT_ASSEMBLY: &str = "lean/import-fanout-assembly";
+pub const RULE_MISSING_MODULE_ENCAPSULATION: &str = "lean/missing-module-encapsulation";
 
 const MEGA_BARREL_ROOTS: &[&str] = &["Mathlib", "Batteries", "Aesop", "Init", "Std"];
 const MONOLITHIC_TACTIC_MAX_LINES: usize = 80;
 const MONOLITHIC_TACTIC_MAX_TOKENS: usize = 600;
+pub const MAX_SAFE_HEARTBEATS: u64 = 400_000;
+pub const MAX_SAFE_SYNTH_HEARTBEATS: u64 = 100_000;
+const MAX_SAFE_REC_DEPTH: u64 = 2_000;
+const MAX_DIRECT_IMPORTS: usize = 40;
+const MODULE_ENCAP_MIN_CONE_FILES: usize = 100;
+const MODULE_ENCAP_MIN_CONE_TOKENS: usize = 250_000;
 
 pub fn lean_source_rule_metas() -> Vec<RuleMeta> {
     vec![
@@ -99,6 +110,30 @@ pub fn lean_source_rule_metas() -> Vec<RuleMeta> {
             default_severity: Severity::Warning,
             summary: "Single `by` tactic proof block exceeds 80 lines or 600 tokens.".into(),
             why_agents_care: "Monolithic tactic proofs hide intermediate proof states, cause quadratic elaboration times, and prevent agents from verifying or repairing sub-goals locally.".into(),
+        },
+        RuleMeta {
+            id: RULE_HEARTBEAT_INFLATION.into(),
+            language: "lean".into(),
+            pillar: Pillar::Cognition,
+            default_severity: Severity::Warning,
+            summary: "Elaboration resource budget inflated (`maxHeartbeats` > 400k or 0, `synthInstance.maxHeartbeats` > 100k or 0, or `maxRecDepth` > 2000).".into(),
+            why_agents_care: "Cranking `maxHeartbeats` to 0 or millions masks quadratic tactic/typeclass blowups and turns proofs into multi-GB elaboration bombs on normal hardware.".into(),
+        },
+        RuleMeta {
+            id: RULE_IMPORT_FANOUT_ASSEMBLY.into(),
+            language: "lean".into(),
+            pillar: Pillar::Cognition,
+            default_severity: Severity::Warning,
+            summary: "Single Lean file directly imports more than 40 modules (flat mega-assembly hub).".into(),
+            why_agents_care: "Flat mega-assembly files pull hundreds or thousands of `.olean` environments into one Lean process simultaneously, exploding memory and context cones.".into(),
+        },
+        RuleMeta {
+            id: RULE_MISSING_MODULE_ENCAPSULATION.into(),
+            language: "lean".into(),
+            pillar: Pillar::Cognition,
+            default_severity: Severity::Warning,
+            summary: "High-cone Lean hub lacks `module` + `private import` encapsulation, leaking proof environments transitively.".into(),
+            why_agents_care: "Classical non-`module` Lean files (or `module` files marking every import `public`) leak all proof internals and transitive `.olean`s upward, causing multi-hundred-GB RAM blowups at the top of large proof DAGs.".into(),
         },
     ]
 }
@@ -267,13 +302,62 @@ pub fn run_lean_source_rules(
         }
     }
 
-    // 6. Unscoped `set_option` without `in`
+    // 5b. Flat mega-assembly import fan-out (> 40 direct imports in a single Lean file)
+    if parsed.imports.len() > MAX_DIRECT_IMPORTS {
+        out.push(Diagnostic {
+            rule_id: RULE_IMPORT_FANOUT_ASSEMBLY.into(),
+            language: "lean".into(),
+            pillar: Pillar::Cognition,
+            severity: Severity::Warning,
+            file: rel_path.to_string(),
+            line: parsed.imports.first().map(|i| i.line).unwrap_or(1),
+            symbol: None,
+            message: format!(
+                "Flat assembly file directly imports {} modules (budget: <= {MAX_DIRECT_IMPORTS}).",
+                parsed.imports.len()
+            ),
+            why_agents_care: "Flat mega-assembly files force Lean to merge massive `.olean` environments in one process and destroy module locality.".into(),
+            remediation: "Group imports into hierarchical subsystem `module` boundaries using `private import` for proof-only leaves so each layer exposes only its public theorem signatures.".into(),
+            evidence: Some(format!("direct_imports={}", parsed.imports.len())),
+        });
+    }
+
+    // 6 & 6b. `set_option`: heartbeat/recursion budget inflation (even with `in`) AND unscoped `set_option`
     for opt in &parsed.set_options {
+        if let Ok(num) = opt.value.parse::<u64>() {
+            let inflated = match opt.option_name.as_str() {
+                "maxHeartbeats" => num == 0 || num > MAX_SAFE_HEARTBEATS,
+                "synthInstance.maxHeartbeats" => num == 0 || num > MAX_SAFE_SYNTH_HEARTBEATS,
+                "maxRecDepth" => num == 0 || num > MAX_SAFE_REC_DEPTH,
+                _ => false,
+            };
+            if inflated {
+                out.push(Diagnostic {
+                    rule_id: RULE_HEARTBEAT_INFLATION.into(),
+                    language: "lean".into(),
+                    pillar: Pillar::Cognition,
+                    severity: Severity::Warning,
+                    file: rel_path.to_string(),
+                    line: opt.line,
+                    symbol: Some(opt.option_name.clone()),
+                    message: format!(
+                        "`set_option {} {}` inflates elaboration budget beyond safe defaults.",
+                        opt.option_name, opt.value
+                    ),
+                    why_agents_care: "Unbounded or multi-million heartbeat budgets hide exponential tactic/typeclass blowups and make proofs unbuildable on normal developer laptops.".into(),
+                    remediation: "Decompose slow tactics into smaller helper lemmas with explicit `simp only [...]` / intermediate `have` types instead of inflating resource caps.".into(),
+                    evidence: Some(format!("set_option {} {}", opt.option_name, opt.value)),
+                });
+            }
+        }
+
         if opt.has_in {
             continue;
         }
-        let disables_linter =
-            opt.option_name.starts_with("linter.") && opt.value == "false";
+        let is_style_only_linter = opt.option_name.starts_with("linter.style.")
+            || opt.option_name == "linter.unusedSectionVars";
+        let disables_safety_linter =
+            opt.option_name.starts_with("linter.") && !is_style_only_linter && opt.value == "false";
         let enables_auto_implicit = matches!(
             opt.option_name.as_str(),
             "autoImplicit" | "relaxedAutoImplicit"
@@ -281,7 +365,7 @@ pub fn run_lean_source_rules(
         let disables_sorry_error =
             opt.option_name == "sorryAsError" && opt.value == "false";
 
-        let dangerous = disables_linter || enables_auto_implicit || disables_sorry_error;
+        let dangerous = disables_safety_linter || enables_auto_implicit || disables_sorry_error;
         let (severity, pillar, detail) = if dangerous {
             (
                 Severity::Error,
@@ -461,6 +545,88 @@ pub fn run_lean_source_rules(
             remediation: "Extract intermediate `have`/sub-proof steps into named private helper lemmas with explicit signatures.".into(),
             evidence: Some(format!("lines={}, tokens={}", block.line_span, block.token_count)),
         });
+    }
+
+    out
+}
+
+/// Cross-file Lean 4 graph rules executed in Pass 2 after `WorkspaceGraph` is built.
+pub fn run_lean_graph_rules(ctx: &WorkspaceContext<'_>, file: &FileFacts) -> Vec<Diagnostic> {
+    if file.is_test_file || file.is_generated {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+
+    if !file.is_lean_module {
+        if let Some(cone) = ctx.graph.context_cones.get(&file.rel_path)
+            && (cone.reachable_files >= MODULE_ENCAP_MIN_CONE_FILES
+                || cone.total_prod_tokens >= MODULE_ENCAP_MIN_CONE_TOKENS)
+            && cone.inherited_from.is_none()
+        {
+            let domain_fan = ctx
+                .graph
+                .domain_fan_in
+                .get(&file.rel_path)
+                .copied()
+                .unwrap_or(0);
+            let is_boundary_hub =
+                domain_fan >= 2 || cone.downstream_inheritors >= 2 || file.is_lib_root || file.imports.len() >= 10;
+            if is_boundary_hub {
+                out.push(Diagnostic {
+                    rule_id: RULE_MISSING_MODULE_ENCAPSULATION.into(),
+                    language: "lean".into(),
+                    pillar: Pillar::Cognition,
+                    severity: Severity::Warning,
+                    file: file.rel_path.clone(),
+                    line: 1,
+                    symbol: None,
+                    message: format!(
+                        "Classical non-`module` Lean hub exposes a transitive cone of {} files (~{} prod tokens) to downstream importers.",
+                        cone.reachable_files, cone.total_prod_tokens
+                    ),
+                    why_agents_care: "Without Lean 4's `module` + `private import` system, every proof body and transitive `.olean` leaks upward into downstream environments, causing massive RAM blowups.".into(),
+                    remediation: "Add a leading `module` header, mark proof-only dependencies `private import`, and expose only statement/interface theorems under `public`.".into(),
+                    evidence: Some(format!(
+                        "reachable_files={}, total_prod_tokens={}, domain_fan_in={}",
+                        cone.reachable_files, cone.total_prod_tokens, domain_fan
+                    )),
+                });
+            }
+        }
+    } else {
+        let local_public_imports = file
+            .imports
+            .iter()
+            .filter(|imp| {
+                !imp.in_test
+                    && !imp.is_private_import
+                    && ctx.graph.lean_module_index.contains_key(&imp.target_segments)
+            })
+            .count();
+        let private_imports = file
+            .imports
+            .iter()
+            .filter(|imp| !imp.in_test && imp.is_private_import)
+            .count();
+        if local_public_imports >= 10 && private_imports == 0 {
+            out.push(Diagnostic {
+                rule_id: RULE_MISSING_MODULE_ENCAPSULATION.into(),
+                language: "lean".into(),
+                pillar: Pillar::Cognition,
+                severity: Severity::Info,
+                file: file.rel_path.clone(),
+                line: 1,
+                symbol: None,
+                message: format!(
+                    "Lean `module` marks all {local_public_imports} local imports public (0 `private import`s), defeating `.olean.private` isolation."
+                ),
+                why_agents_care: "Re-exporting every internal proof dependency via `public import` leaks the full transitive `.olean` graph upward just like legacy non-`module` files.".into(),
+                remediation: "Change proof-only imports to `private import` and keep `public import` strictly for types appearing in public theorem signatures.".into(),
+                evidence: Some(format!(
+                    "local_public_imports={local_public_imports}, private_imports=0"
+                )),
+            });
+        }
     }
 
     out

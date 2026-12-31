@@ -13,7 +13,7 @@ pub mod tactics;
 use agentlint_core::diagnostic::{Diagnostic, RuleMeta};
 use agentlint_core::graph::WorkspaceContext;
 use agentlint_core::ir::{
-    CallFact, EnumFact, FileFacts, FunctionFact, ImplFact, ImportFact, PackageManifest, StructFact,
+    EnumFact, FileFacts, FunctionFact, ImplFact, ImportFact, PackageManifest, StructFact,
     SymbolRefFact, TraitFact, TraitUseFact, TraitUseKind, estimate_tokens, is_generated_source,
 };
 use agentlint_core::plugin::LanguagePlugin;
@@ -21,7 +21,7 @@ use agentlint_core::walk::WalkedFile;
 use lexer::lex_lean;
 use packages::{LakePackageInfo, discover_lake_packages, resolve_lean_file_layout};
 use parser::parse_lean;
-use rules::{lean_source_rule_metas, run_lean_source_rules};
+use rules::{lean_source_rule_metas, run_lean_graph_rules, run_lean_source_rules};
 use rules_config::{audit_lean_configs, lean_config_rule_metas};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -206,6 +206,7 @@ impl LanguagePlugin for LeanPlugin {
             })
             .collect();
 
+        let is_lean_module = parsed.has_module_header;
         let imports = parsed
             .imports
             .into_iter()
@@ -216,28 +217,24 @@ impl LanguagePlugin for LeanPlugin {
                 imported_symbols: Vec::new(),
                 is_wildcard: false,
                 is_reexport: false,
+                is_private_import: imp.is_private,
                 line: imp.line,
                 in_test: is_test_file,
             })
             .collect();
 
-        let mut calls = Vec::new();
-        let mut symbol_refs = Vec::new();
-        for sref in parsed.symbol_refs {
-            calls.push(CallFact {
-                callee_name: sref.name.clone(),
-                full_path: sref.full_path.clone(),
-                in_test: is_test_file,
-                enclosing_fn: None,
-                line: sref.line,
-            });
-            symbol_refs.push(SymbolRefFact {
+        // Populate `symbol_refs` only (avoiding duplicating every Lean identifier into `calls`;
+        // core `dead-safety-helper`, `authority`, and `mandatory_pair` all inspect `symbol_refs`).
+        let symbol_refs: Vec<SymbolRefFact> = parsed
+            .symbol_refs
+            .into_iter()
+            .map(|sref| SymbolRefFact {
                 name: sref.name,
                 full_path: sref.full_path,
                 in_test: is_test_file,
                 line: sref.line,
-            });
-        }
+            })
+            .collect();
 
         FileFacts {
             rel_path: rel_path.to_string(),
@@ -248,13 +245,14 @@ impl LanguagePlugin for LeanPlugin {
             is_generated,
             is_entrypoint,
             is_lib_root,
+            is_lean_module,
             total_lines,
             prod_lines: if is_test_file { 0 } else { total_lines },
             total_tokens,
             prod_tokens: if is_test_file { 0 } else { total_tokens },
             test_tokens: if is_test_file { total_tokens } else { 0 },
             first_line,
-            raw_source: source.to_string(),
+            inline_suppressions: Vec::new(),
             test_line_ranges: Vec::new(),
             enums,
             structs,
@@ -264,7 +262,7 @@ impl LanguagePlugin for LeanPlugin {
             functions,
             imports,
             reexports: Vec::new(),
-            calls,
+            calls: Vec::new(),
             symbol_refs,
             wildcard_matches: Vec::new(),
             swallowed_calls: Vec::new(),
@@ -274,8 +272,8 @@ impl LanguagePlugin for LeanPlugin {
         }
     }
 
-    fn run_rules(&self, _ctx: &WorkspaceContext<'_>, _file: &FileFacts) -> Vec<Diagnostic> {
-        Vec::new()
+    fn run_rules(&self, ctx: &WorkspaceContext<'_>, file: &FileFacts) -> Vec<Diagnostic> {
+        run_lean_graph_rules(ctx, file)
     }
 
     fn audit_configs(&self, root: &Path, ctx: &WorkspaceContext<'_>) -> Vec<Diagnostic> {

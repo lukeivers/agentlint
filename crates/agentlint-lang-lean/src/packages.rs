@@ -7,12 +7,27 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+#[derive(Debug, Clone, Default)]
+pub struct LakeOptionsSummary {
+    /// Explicit `autoImplicit` setting if configured (`Some(false)` = safe, `Some(true)` = unsafe).
+    pub auto_implicit: Option<bool>,
+    /// True if `linter.all = false` is set.
+    pub linter_all_disabled: bool,
+    /// Explicit `maxHeartbeats` value if set (`0` means unlimited).
+    pub max_heartbeats: Option<u64>,
+    /// Explicit `synthInstance.maxHeartbeats` value if set (`0` means unlimited).
+    pub synth_max_heartbeats: Option<u64>,
+    /// Any `-j<N>` thread-count flags in `weakLeanArgs` / `moreLeanArgs` that oversubscribe Lake `-j`.
+    pub nested_thread_args: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LakeLibSpec {
     pub name: String,
     pub src_dir: Option<String>,
     pub roots: Vec<String>,
     pub auto_implicit_disabled: bool,
+    pub options: LakeOptionsSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +48,7 @@ pub struct LakePackageInfo {
     pub internal_deps: Vec<String>,
     pub external_deps: Vec<String>,
     pub auto_implicit_disabled: bool,
+    pub options: LakeOptionsSummary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +316,7 @@ fn parse_lakefile_toml(
             internal_deps: Vec::new(),
             external_deps: Vec::new(),
             auto_implicit_disabled: false,
+            options: LakeOptionsSummary::default(),
         };
     };
 
@@ -313,7 +330,8 @@ fn parse_lakefile_toml(
         .and_then(toml::Value::as_str)
         .and_then(normalize_src_dir);
 
-    let mut auto_implicit_disabled = toml_disables_auto_implicit(&doc);
+    let pkg_options = parse_toml_lake_options(&doc);
+    let mut auto_implicit_disabled = pkg_options.auto_implicit == Some(false);
 
     let mut libs = Vec::new();
     if let Some(arr) = doc.get("lean_lib").and_then(toml::Value::as_array) {
@@ -336,12 +354,14 @@ fn parse_lakefile_toml(
                 if roots.is_empty() {
                     roots.push(lib_name.to_string());
                 }
-                let lib_auto_off = toml_disables_auto_implicit(entry);
+                let lib_opts = parse_toml_lake_options(entry);
+                let lib_auto_off = lib_opts.auto_implicit == Some(false);
                 libs.push(LakeLibSpec {
                     name: lib_name.to_string(),
                     src_dir: lib_src,
                     roots,
                     auto_implicit_disabled: lib_auto_off,
+                    options: lib_opts,
                 });
             }
         }
@@ -401,37 +421,129 @@ fn parse_lakefile_toml(
         internal_deps,
         external_deps,
         auto_implicit_disabled,
+        options: pkg_options,
     }
 }
 
-fn toml_disables_auto_implicit(table: &toml::Value) -> bool {
-    if let Some(opts) = table.get("leanOptions").and_then(toml::Value::as_table)
-        && opts.get("autoImplicit").and_then(toml::Value::as_bool) == Some(false)
-    {
-        return true;
-    }
-    if let Some(args) = table.get("moreLeanArgs").and_then(toml::Value::as_array) {
-        let strs: Vec<&str> = args.iter().filter_map(toml::Value::as_str).collect();
-        if args_disable_auto_implicit(&strs) {
-            return true;
+/// Parses Lake `leanOptions` (supporting BOTH `[leanOptions]` TOML table syntax AND
+/// `leanOptions = [{name = "...", value = ...}]` array-of-tables syntax), plus `moreLeanArgs`
+/// and `weakLeanArgs`.
+fn parse_toml_lake_options(table: &toml::Value) -> LakeOptionsSummary {
+    let mut out = LakeOptionsSummary::default();
+
+    let mut record_kv = |name: &str, val: &toml::Value| match name {
+        "autoImplicit" => {
+            if let Some(b) = val.as_bool() {
+                out.auto_implicit = Some(b);
+            }
+        }
+        "linter.all" => {
+            if val.as_bool() == Some(false) {
+                out.linter_all_disabled = true;
+            }
+        }
+        "maxHeartbeats" => {
+            if let Some(n) = val.as_integer().and_then(|v| u64::try_from(v).ok()) {
+                out.max_heartbeats = Some(n);
+            }
+        }
+        "synthInstance.maxHeartbeats" => {
+            if let Some(n) = val.as_integer().and_then(|v| u64::try_from(v).ok()) {
+                out.synth_max_heartbeats = Some(n);
+            }
+        }
+        _ => {}
+    };
+
+    if let Some(opts) = table.get("leanOptions") {
+        if let Some(map) = opts.as_table() {
+            for (k, v) in map {
+                // Handle nested dotted tables like `[leanOptions.linter]\nall = false`
+                if let Some(sub) = v.as_table() {
+                    for (sk, sv) in sub {
+                        record_kv(&format!("{k}.{sk}"), sv);
+                    }
+                } else {
+                    record_kv(k, v);
+                }
+            }
+        } else if let Some(arr) = opts.as_array() {
+            for item in arr {
+                if let Some(name) = item.get("name").and_then(toml::Value::as_str)
+                    && let Some(val) = item.get("value")
+                {
+                    record_kv(name, val);
+                }
+            }
         }
     }
-    false
+
+    for field in ["moreLeanArgs", "weakLeanArgs"] {
+        if let Some(args) = table.get(field).and_then(toml::Value::as_array) {
+            let strs: Vec<&str> = args.iter().filter_map(toml::Value::as_str).collect();
+            apply_lean_cli_args(&strs, &mut out);
+        }
+    }
+
+    out
 }
 
-pub(crate) fn args_disable_auto_implicit(args: &[&str]) -> bool {
-    for (idx, &arg) in args.iter().enumerate() {
-        let trimmed = arg.trim();
-        if trimmed == "-DautoImplicit=false" {
-            return true;
-        }
-        if trimmed == "-D"
-            && args
-                .get(idx + 1)
-                .is_some_and(|nxt| nxt.trim() == "autoImplicit=false")
+pub(crate) fn apply_lean_cli_args(args: &[&str], out: &mut LakeOptionsSummary) {
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let trimmed = args[idx].trim();
+        let d_opt = if let Some(rest) = trimmed.strip_prefix("-D") {
+            if !rest.is_empty() {
+                Some(rest)
+            } else {
+                idx += 1;
+                args.get(idx).map(|s| s.trim())
+            }
+        } else {
+            None
+        };
+        if let Some(kv) = d_opt {
+            if let Some((k, v)) = kv.split_once('=') {
+                match k.trim() {
+                    "autoImplicit" => match v.trim() {
+                        "false" => out.auto_implicit = Some(false),
+                        "true" => out.auto_implicit = Some(true),
+                        _ => {}
+                    },
+                    "linter.all" if v.trim() == "false" => out.linter_all_disabled = true,
+                    "maxHeartbeats" => {
+                        if let Ok(n) = v.trim().parse::<u64>() {
+                            out.max_heartbeats = Some(n);
+                        }
+                    }
+                    "synthInstance.maxHeartbeats" => {
+                        if let Ok(n) = v.trim().parse::<u64>() {
+                            out.synth_max_heartbeats = Some(n);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if is_nested_thread_flag(trimmed) {
+            out.nested_thread_args.push(trimmed.to_string());
+        } else if (trimmed == "-j" || trimmed == "--threads")
+            && let Some(nxt) = args.get(idx + 1)
+            && nxt.trim().chars().all(|c| c.is_ascii_digit())
         {
-            return true;
+            out.nested_thread_args
+                .push(format!("{trimmed} {}", nxt.trim()));
+            idx += 1;
         }
+        idx += 1;
+    }
+}
+
+fn is_nested_thread_flag(arg: &str) -> bool {
+    if let Some(rest) = arg.strip_prefix("-j") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    if let Some(rest) = arg.strip_prefix("--threads=") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
     }
     false
 }

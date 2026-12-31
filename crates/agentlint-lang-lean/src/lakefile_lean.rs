@@ -2,14 +2,15 @@
 
 use crate::lexer::{Token, TokenKind, lex_lean};
 use crate::packages::{
-    LakeExeSpec, LakeLibSpec, LakePackageInfo, args_disable_auto_implicit, normalize_src_dir,
+    LakeExeSpec, LakeLibSpec, LakeOptionsSummary, LakePackageInfo, apply_lean_cli_args,
+    normalize_src_dir,
 };
 
 struct LakeBlockOptions {
     src_dir: Option<String>,
     roots: Vec<String>,
     root: Option<String>,
-    auto_implicit_disabled: bool,
+    options: LakeOptionsSummary,
 }
 
 /// Parses `lakefile.lean` using the Lean 4 lexer token stream (zero regex shortcuts).
@@ -30,6 +31,7 @@ pub fn parse_lakefile_lean(
     let mut internal_deps = Vec::new();
     let mut external_deps = Vec::new();
     let mut auto_implicit_disabled = false;
+    let mut pkg_options = LakeOptionsSummary::default();
 
     let mut i = 0usize;
     while i < n {
@@ -46,9 +48,10 @@ pub fn parse_lakefile_lean(
             if opts.src_dir.is_some() {
                 src_dir = opts.src_dir;
             }
-            if opts.auto_implicit_disabled {
+            if opts.options.auto_implicit == Some(false) {
                 auto_implicit_disabled = true;
             }
+            pkg_options = opts.options;
             i = block_end;
             continue;
         }
@@ -61,11 +64,13 @@ pub fn parse_lakefile_lean(
             } else {
                 opts.roots
             };
+            let lib_auto_off = opts.options.auto_implicit == Some(false);
             libs.push(LakeLibSpec {
                 name: lib_name,
                 src_dir: opts.src_dir,
                 roots,
-                auto_implicit_disabled: opts.auto_implicit_disabled,
+                auto_implicit_disabled: lib_auto_off,
+                options: opts.options,
             });
             i = block_end;
             continue;
@@ -114,6 +119,7 @@ pub fn parse_lakefile_lean(
         internal_deps,
         external_deps,
         auto_implicit_disabled,
+        options: pkg_options,
     }
 }
 
@@ -166,7 +172,7 @@ fn parse_lake_block_options(
     let mut src_dir = None;
     let mut roots = Vec::new();
     let mut root = None;
-    let mut auto_implicit_disabled = false;
+    let mut options = LakeOptionsSummary::default();
 
     let mut i = start;
     while i + 2 < end {
@@ -201,12 +207,10 @@ fn parse_lake_block_options(
                 "leanOptions" => {
                     if tokens[val_idx].text(raw) == "#[" || tokens[val_idx].text(raw) == "[" {
                         let arr_end = find_bracket_close(raw, tokens, val_idx, end);
-                        if lake_lean_options_disable_auto_implicit(raw, tokens, val_idx, arr_end) {
-                            auto_implicit_disabled = true;
-                        }
+                        parse_lake_lean_options(raw, tokens, val_idx, arr_end, &mut options);
                     }
                 }
-                "moreLeanArgs" => {
+                "moreLeanArgs" | "weakLeanArgs" => {
                     if tokens[val_idx].text(raw) == "#[" || tokens[val_idx].text(raw) == "[" {
                         let arr_end = find_bracket_close(raw, tokens, val_idx, end);
                         let strs: Vec<String> = tokens[val_idx + 1..arr_end]
@@ -215,9 +219,7 @@ fn parse_lake_block_options(
                             .map(|t| unquote_lean_str(t.text(raw)))
                             .collect();
                         let refs: Vec<&str> = strs.iter().map(String::as_str).collect();
-                        if args_disable_auto_implicit(&refs) {
-                            auto_implicit_disabled = true;
-                        }
+                        apply_lean_cli_args(&refs, &mut options);
                     }
                 }
                 _ => {}
@@ -230,33 +232,58 @@ fn parse_lake_block_options(
         src_dir,
         roots,
         root,
-        auto_implicit_disabled,
+        options,
     }
 }
 
-fn lake_lean_options_disable_auto_implicit(
+fn parse_lake_lean_options(
     raw: &str,
     tokens: &[Token],
     start: usize,
     end: usize,
-) -> bool {
+    out: &mut LakeOptionsSummary,
+) {
     let mut i = start;
     while i < end {
         if tokens[i].kind == TokenKind::Backtick
-            && i + 1 < end
-            && tokens[i + 1].ident_name(raw) == "autoImplicit"
+            && let Some(opt_name) = read_backtick_or_ident(raw, tokens, i, end)
         {
             let mut j = i + 2;
             while j < end && !matches!(tokens[j].text(raw), "⟩" | ")" | "]") {
-                if tokens[j].kind == TokenKind::Ident && tokens[j].text(raw) == "false" {
-                    return true;
+                let txt = tokens[j].text(raw);
+                match opt_name.as_str() {
+                    "autoImplicit" => {
+                        if txt == "false" {
+                            out.auto_implicit = Some(false);
+                            break;
+                        } else if txt == "true" {
+                            out.auto_implicit = Some(true);
+                            break;
+                        }
+                    }
+                    "linter.all" if txt == "false" => {
+                        out.linter_all_disabled = true;
+                        break;
+                    }
+                    "maxHeartbeats" => {
+                        if let Ok(n) = txt.parse::<u64>() {
+                            out.max_heartbeats = Some(n);
+                            break;
+                        }
+                    }
+                    "synthInstance.maxHeartbeats" => {
+                        if let Ok(n) = txt.parse::<u64>() {
+                            out.synth_max_heartbeats = Some(n);
+                            break;
+                        }
+                    }
+                    _ => {}
                 }
                 j += 1;
             }
         }
         i += 1;
     }
-    false
 }
 
 fn parse_lake_require(

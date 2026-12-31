@@ -70,10 +70,10 @@ enum Command {
         #[arg(long)]
         lang: Vec<String>,
         /// Run only rules matching these IDs or wildcard prefixes (e.g. `rust/*`, `invariant/*`).
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         select: Vec<String>,
         /// Ignore rules matching these IDs or wildcard prefixes (e.g. `js/default-export-grep-hostility`).
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         ignore: Vec<String>,
         /// Ratchet baseline JSON file: suppress pre-existing findings and show only new ones.
         #[arg(long)]
@@ -109,10 +109,10 @@ enum Command {
         #[arg(long)]
         lang: Vec<String>,
         /// Run only rules matching these IDs or wildcard prefixes.
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         select: Vec<String>,
         /// Ignore rules matching these IDs or wildcard prefixes.
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         ignore: Vec<String>,
         /// Ratchet baseline JSON file: fail only on newly introduced findings.
         #[arg(long)]

@@ -34,6 +34,7 @@ pub(crate) struct ResolvedImport {
     pub imported_symbols: Vec<String>,
     pub is_wildcard: bool,
     pub is_reexport: bool,
+    pub is_private_import: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -55,6 +56,7 @@ pub(crate) fn resolve_import_fact(
             imported_symbols: imp.imported_symbols.clone(),
             is_wildcard: imp.is_wildcard,
             is_reexport: imp.is_reexport,
+            is_private_import: imp.is_private_import,
         });
     }
     if file.language == "js" {
@@ -70,6 +72,7 @@ pub(crate) fn resolve_import_fact(
             imported_symbols: imp.imported_symbols.clone(),
             is_wildcard: imp.is_wildcard,
             is_reexport: imp.is_reexport,
+            is_private_import: imp.is_private_import,
         });
     }
     if file.language == "lean" {
@@ -85,6 +88,7 @@ pub(crate) fn resolve_import_fact(
             imported_symbols: imp.imported_symbols.clone(),
             is_wildcard: imp.is_wildcard,
             is_reexport: imp.is_reexport,
+            is_private_import: imp.is_private_import,
         });
     }
 
@@ -112,6 +116,7 @@ pub(crate) fn resolve_import_fact(
         imported_symbols,
         is_wildcard: imp.is_wildcard,
         is_reexport: imp.is_reexport,
+        is_private_import: imp.is_private_import,
     })
 }
 
